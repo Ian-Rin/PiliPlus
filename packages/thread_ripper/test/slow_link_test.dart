@@ -20,10 +20,15 @@ void main() {
   List<Map<String, Object?>> run(
     Map<String, Object?> scenario, {
     required bool slowLink,
+    int? pieceMs,
   }) => runScenario(
     mergeScenario(defaults, {
       ...scenario,
-      'settings': {'concurrency': 4, 'slowLink': slowLink},
+      'settings': {
+        'concurrency': 4,
+        'slowLink': slowLink,
+        'pieceMs': ?pieceMs,
+      },
     }),
   );
 
@@ -157,6 +162,81 @@ void main() {
     expect(slow.stallTimeoutMs, 12000);
     expect(slow.withConcurrency(8).hedgeDelayMs, 6000);
     expect(roundPause(60, slow.roundPauseMaxMs), 5000);
+  });
+
+  test('after a start, the sound is asked for in pieces a connection '
+      'brings in the time set', () {
+    // Half a megabyte of the picture, not a start's: a piece for each
+    // connection, 128 KiB in 4.2 s (1.8 s to its first byte), 31 KiB/s.
+    // Then 384 KiB of the sound.
+    final scenario = {
+      'network': satellite,
+      'calls': [
+        {'at': 0, 'start': 0, 'end': 524287, 'kind': 'video'},
+        {'at': 10000, 'start': 1048576, 'end': 1441791, 'kind': 'audio'},
+      ],
+    };
+    List<int> sizes(List<Map<String, Object?>> events, int from) => [
+      for (final fetch in of(events, 'fetch'))
+        if ((fetch['s']! as int) >= from)
+          (fetch['x']! as int) - (fetch['s']! as int) + 1,
+    ];
+    // Eight seconds a piece: 31 KiB/s for eight seconds is 249 KiB, in
+    // steps of 64 it is 192, and the sound comes in two requests.
+    final long = run(scenario, slowLink: true, pieceMs: 8000);
+    expect(sizes(long, 0).take(4), List.filled(4, 131072));
+    expect(sizes(long, 1048576), [196608, 196608]);
+    expect(of(long, 'done').every((done) => done['good'] == true), isTrue);
+    expect(of(long, 'abort'), isEmpty);
+    // Two seconds a piece: under the least piece, which it then is. Four
+    // connections, four requests.
+    final short = run(scenario, slowLink: true, pieceMs: 2000);
+    expect(sizes(short, 1048576), List.filled(4, 98304));
+    // The picture's range is a piece for each connection whatever the time
+    // set: how long those are is the proxy's doing, by the window it asks.
+    expect(sizes(short, 0).take(4), List.filled(4, 131072));
+  });
+
+  test('the windows of a slow link grow to a piece for each connection', () {
+    const k = 1024, m = 1024 * 1024;
+    int video(int piece, int connections, [int before = 0]) =>
+        BtrRangeProxy.slowWindowBytes(
+          kind: 'video',
+          piece: piece,
+          connections: connections,
+          before: before,
+        );
+    int audio(int piece, [int before = 0]) => BtrRangeProxy.slowWindowBytes(
+      kind: 'audio',
+      piece: piece,
+      connections: 4,
+      before: before,
+    );
+    // No speed known (the least piece): as they were.
+    expect(video(64 * k, 4, 256 * k), 512 * k);
+    expect(audio(64 * k, 96 * k), 128 * k);
+    // Pieces of half a megabyte on four connections: two megabytes, come
+    // to from a start's 256 KiB by doubling.
+    expect(video(512 * k, 4, 256 * k), 512 * k);
+    expect(video(512 * k, 4, 512 * k), m);
+    expect(video(512 * k, 4, m), 2 * m);
+    expect(video(512 * k, 4, 2 * m), 2 * m);
+    // With six, three; with two, one.
+    expect(video(512 * k, 6, 4 * m), 3 * m);
+    expect(video(512 * k, 2, 4 * m), m);
+    // Four megabytes at most, and half a megabyte at least.
+    expect(video(2 * m, 4, 4 * m), 4 * m);
+    expect(video(2 * m, 6, 4 * m), 4 * m);
+    expect(video(64 * k, 2, 4 * m), 512 * k);
+    // The link slowed: the next window is the smaller one at once.
+    expect(video(128 * k, 4, 4 * m), 512 * k);
+    // The sound: one piece, half a megabyte at most.
+    expect(audio(256 * k, 96 * k), 192 * k);
+    expect(audio(256 * k, 192 * k), 256 * k);
+    expect(audio(2 * m, 256 * k), 512 * k);
+    expect(audio(2 * m, 512 * k), 512 * k);
+    // No window before it to go by: what the pieces say.
+    expect(video(512 * k, 4), 2 * m);
   });
 
   test('a slow link\'s windows are a quarter the size', () {

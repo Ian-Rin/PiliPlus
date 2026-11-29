@@ -1049,7 +1049,10 @@ class VideoDetailController extends GetxController
         final picture = up.bandWidth ?? 0;
         if (up.id == qualities[1] &&
             picture > 0 &&
-            FlightMode.carries(picture + sound)) {
+            FlightMode.carries(
+              picture + sound,
+              speed: plPlayerController.playbackSpeed,
+            )) {
           picked = up.id;
         }
       } catch (_) {}
@@ -1074,6 +1077,7 @@ class VideoDetailController extends GetxController
       'q': stream.id,
       'kbps': kbps,
       'kb': (stream.bandWidth ?? 0) ~/ 1000,
+      'x': plPlayerController.playbackSpeed,
     });
     final name = VideoQuality.fromCode(stream.id).shortDesc;
     final speed = kbps == null ? '' : '约 ${(kbps / 1000).toStringAsFixed(1)} Mbit/s，';

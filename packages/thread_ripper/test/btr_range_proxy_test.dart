@@ -492,7 +492,8 @@ void main() {
     expect(media.map((r) => r.$2), contains(65536 + 128 * 1024 + 256 * 1024));
   });
 
-  test('a slow link: the file whole, in windows a quarter the size', () async {
+  test('a slow link: the file whole, in windows that begin a quarter the '
+      'size', () async {
     proxy.close();
     proxy = BtrRangeProxy(
       concurrency: 4,
@@ -510,12 +511,24 @@ void main() {
     expect(requests.where((r) => r.$2 == 0), hasLength(2));
     // No request is longer than a window (the video's 512 KiB).
     expect(requests.every((r) => r.$3 - r.$2 + 1 <= 512 * 1024), isTrue);
-    // After the 64 KiB head: the video's windows of 256 then 512 KiB, the
-    // audio's of 96 then 128 KiB.
+    // After the 64 KiB head: the video's windows of 256 then 512 KiB, a
+    // piece of 128 KiB for each connection, then twice that (to the file's
+    // end here). A loopback's connections bring any piece in no time, so
+    // nothing but the doubling holds the windows back.
     final starts = requests.map((r) => r.$2).toSet();
     expect(starts, contains(65536 + 256 * 1024));
+    for (var piece = 0; piece < 4; piece++) {
+      expect(starts, contains(65536 + (256 + 128 * piece) * 1024));
+    }
+    expect(starts, contains(65536 + (256 + 512) * 1024));
+    // The audio's of 96 KiB, then 192 and 384, each in one request.
     expect(starts, contains(65536 + 96 * 1024));
-    expect(starts, contains(65536 + (96 + 128) * 1024));
+    expect(starts, contains(65536 + (96 + 192) * 1024));
+    expect(starts, isNot(contains(65536 + (96 + 128) * 1024)));
+    expect(
+      requests.where((r) => r.$2 == 65536 + 96 * 1024).single.$3,
+      65536 + (96 + 192) * 1024 - 1,
+    );
     expect(peak, lessThanOrEqualTo(4));
   });
 
@@ -552,6 +565,20 @@ void main() {
     expect(proxy.takeStats().requests, 0);
   });
 
+  // For the app's 机上模式, which keeps connections to them open between
+  // videos.
+  test('says which nodes its bytes came from', () async {
+    expect(proxy.hostsUsed, isEmpty);
+    expect(proxy.isClosed, isFalse);
+    // The first node refuses every request: nothing came from it.
+    await fetch(register(['/forbidden', '/good']));
+    expect(proxy.hostsUsed, ['127.0.0.1']);
+    proxy.close();
+    // Still there to be read once it is closed.
+    expect(proxy.isClosed, isTrue);
+    expect(proxy.hostsUsed, ['127.0.0.1']);
+  });
+
   test('a node that fails is counted', () async {
     await fetch(register(['/forbidden', '/good']));
     final stats = proxy.takeStats();
@@ -561,8 +588,12 @@ void main() {
 
   test('a slow link with a tuner: its connections, and it is told', () async {
     final tuner = RipperLinkTuner();
-    // One speed measured: the next count in turn, two, is tried.
-    tuner.noteSpeed(1000, mayExplore: true);
+    // Speeds measured until a count other than the one first set is
+    // tried: two with four connections, three with six (the first after a
+    // change does not count), and it is two's turn.
+    for (var i = 0; i < 5; i++) {
+      tuner.noteSpeed(1000, mayExplore: true);
+    }
     expect(tuner.concurrency, 2);
     proxy.close();
     proxy = BtrRangeProxy(

@@ -53,6 +53,13 @@ class RetryInterceptor extends Interceptor {
 
   RetryInterceptor(this._client, this._count, this._delay);
 
+  /// In a request's `extra`, true: not tried again when the network fails
+  /// it. For a report that is made every few seconds (playback's progress
+  /// in 机上模式): a flight's record had 151 failed requests in a minute
+  /// without a link, one such report every two seconds and six tries of
+  /// each.
+  static const noRetry = 'noRetry';
+
   @override
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
     NetworkErrorLog._start(options);
@@ -112,7 +119,11 @@ class RetryInterceptor extends Interceptor {
           final flight = Pref.flightMode;
           final count = flight && _count < 5 ? 5 : _count;
           final delay = flight && _delay < 1500 ? 1500 : _delay;
-          if ((err.requestOptions.extra['_rt'] ??= 0) < count &&
+          // Asked for once ([noRetry]): what it carried is sent again
+          // by its caller, newer, before a second try would be.
+          final once = err.requestOptions.extra[noRetry] == true;
+          if (!once &&
+              (err.requestOptions.extra['_rt'] ??= 0) < count &&
               err.error
                   is! TransportConnectionException // 网络中断, 此时请求可能已经被服务器所接收
                   ) {

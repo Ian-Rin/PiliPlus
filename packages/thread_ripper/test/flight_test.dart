@@ -108,6 +108,25 @@ void main() {
       expect(text, contains('合计 75 秒'));
     });
 
+    test('a phone that changes its time zone on the way', () {
+      // Three hours back at 21:30 (a flight's record did that, without the
+      // second head): the times go on from each other, an outage across
+      // the change is as long as it was, and the record is as long.
+      final text = FlightRecord.summary([
+        '# 2026-11-28 v1 2.2.1 ios UTC+11',
+        '21:00:00 hb 900',
+        '21:29:45 hb 950',
+        '21:30:00 hb x',
+        '# 2026-11-28 v1 2.2.1 ios UTC+8',
+        '18:30:15 hb x',
+        '18:30:30 hb 900',
+        '19:00:00 hb 900',
+      ]);
+      expect(text, contains('跨 60.0 分钟'));
+      expect(text, contains('断网：1 次'));
+      expect(text, contains('最长 45 秒'));
+    });
+
     test(
       'an outage the record ends in, or the app left in, is not counted',
       () {

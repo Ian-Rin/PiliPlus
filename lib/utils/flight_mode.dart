@@ -55,6 +55,13 @@ abstract final class FlightMode {
   static DateTime? _soundOnlyUntil;
   static DateTime? _pictureKeptUntil;
 
+  /// The playback speed the picture was given up at. Played at three times
+  /// its speed a video needs three times its bitrate of the link: a
+  /// flight's record had more than half of the watching at two and three
+  /// times, and every picture given up was given up there or on two
+  /// connections. What the link does not carry at 3x says nothing of 1x.
+  static double _gaveUpSpeed = 1;
+
   /// Whether the sound alone plays because the picture was given up
   /// ([giveUpPicture]), not because the viewer chose it: undone when that
   /// has run out.
@@ -66,14 +73,22 @@ abstract final class FlightMode {
     return on && until != null && DateTime.now().isBefore(until);
   }
 
+  /// The same for a video that is to play at [speed]: not if the picture
+  /// was given up at a faster one ([_gaveUpSpeed]), which this one may
+  /// well be carried at.
+  static bool soundOnlyAt(double speed) =>
+      soundOnly && speed >= _gaveUpSpeed - 0.01;
+
   /// Whether a picture that keeps playback waiting may be given up now.
   static bool get mayGiveUpPicture {
     final kept = _pictureKeptUntil;
     return on && (kept == null || DateTime.now().isAfter(kept));
   }
 
-  static void giveUpPicture() {
+  /// [speed]: the playback speed it kept playback waiting at.
+  static void giveUpPicture([double speed = 1]) {
     _soundOnlyUntil = DateTime.now().add(soundOnlyFor);
+    _gaveUpSpeed = speed < 1 ? 1 : speed;
     byFallback = true;
     // Nor a quality above the lowest when the picture is back.
     _link.failed();
@@ -93,14 +108,16 @@ abstract final class FlightMode {
   static int? get linkKbps => _link.median();
 
   /// Whether a video may start on a stream of [bitsPerSecond] (picture and
-  /// sound) that is not its lowest: the setting is on, the picture has not
-  /// been given up, and the last ten minutes' speeds have a median of
-  /// three times that.
-  static bool carries(int bitsPerSecond) =>
+  /// sound) that is not its lowest, played at [speed]: the setting is on,
+  /// the picture has not been given up, and the last ten minutes' speeds
+  /// have a median of three times what it then takes of the link (its
+  /// bitrate times the speed; no less than the bitrate for a slower one,
+  /// which the viewer may turn up again).
+  static bool carries(int bitsPerSecond, {double speed = 1}) =>
       on &&
       Pref.flightRaiseQuality &&
       !soundOnly &&
-      _link.carries(bitsPerSecond);
+      _link.carries((bitsPerSecond * (speed < 1 ? 1 : speed)).round());
 
   /// Seconds a video raised a step may have kept playback waiting (the
   /// link there all the while) before it is opened again on its lowest
@@ -142,6 +159,7 @@ abstract final class FlightMode {
     byFallback = false;
     _soundOnlyUntil = null;
     _pictureKeptUntil = null;
+    _gaveUpSpeed = 1;
     _link.clear();
     _tuner = _newTuner();
   }

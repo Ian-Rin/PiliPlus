@@ -64,6 +64,7 @@ class RipperDownloadSettings {
     this.attemptTimeoutMs = 15000,
     this.hedgeDelayMs = 900,
   }) : slowLink = false,
+       pieceMs = 0,
        _slowHedgeFloorMs = slowHedgeFloorMs,
        _slowRaceGapMs = slowRaceGapMs;
 
@@ -75,6 +76,11 @@ class RipperDownloadSettings {
   static const slowHedgeDelayMs = 6000;
   static const slowHedgeFloorMs = 3000;
   static const slowRaceGapMs = 2500;
+
+  /// How long a piece of a slow link is to take, and the most one may be
+  /// ([pieceMs]).
+  static const slowPieceMs = 4000;
+  static const slowMostPieceBytes = 2 * 1024 * 1024;
 
   /// The connections a slow link may be given (a count the settings offer
   /// is not asked of it: [normalized]).
@@ -102,11 +108,20 @@ class RipperDownloadSettings {
   ///   again for minutes ([pieceRounds], [pieceRetryWindowMs]).
   /// - Connections: few, each a share of the same shaped link, and each
   ///   more is one more handshake.
+  /// - Pieces of 64 to 128 KiB, which a ground network brings in a fraction
+  ///   of a second: here each is a request that waits a round trip and more
+  ///   for its first byte, and then comes in at the pace of a connection
+  ///   that has just begun. A flight's record (7.6 hours, 5898 requests):
+  ///   some 90 KiB a request, 1.4 s to its first byte, 3.4 s in all, so
+  ///   0.23 Mbit/s a connection and 0.9 with four, on a link that brought
+  ///   one request of 1.5 MiB at 4.8. A piece after a start's is as much as
+  ///   a connection brings in [pieceMs] ([RipperDownloader.pieceBytes]).
   const RipperDownloadSettings.slowLink({
     this.concurrency = 4,
     this.firstByteTimeoutMs = slowFirstByteTimeoutMs,
     this.stallTimeoutMs = slowStallTimeoutMs,
     this.hedgeDelayMs = slowHedgeDelayMs,
+    this.pieceMs = slowPieceMs,
     int hedgeFloorMs = slowHedgeFloorMs,
     int raceGapMs = slowRaceGapMs,
   }) : autoConcurrency = false,
@@ -149,6 +164,13 @@ class RipperDownloadSettings {
   final int attemptTimeoutMs;
   final int hedgeDelayMs;
 
+  /// A slow link's: how long a piece after a start's is to keep its
+  /// connection, its wait for the first byte included
+  /// ([RipperDownloader.pieceBytes]). Several seconds, twice the first
+  /// byte's slowest tenth (RipperLinkTuner), so that the wait is a small
+  /// part of the piece. 0 otherwise: upstream's sizes.
+  final int pieceMs;
+
   /// normalizeSettings: a thread count the settings do not offer becomes 8;
   /// the timings are upstream's constants. A slow link's settings are kept
   /// as they are, timings and all (they are set by what the link does),
@@ -172,6 +194,7 @@ class RipperDownloadSettings {
           firstByteTimeoutMs: firstByteTimeoutMs,
           stallTimeoutMs: stallTimeoutMs,
           hedgeDelayMs: hedgeDelayMs,
+          pieceMs: pieceMs,
           hedgeFloorMs: _slowHedgeFloorMs,
           raceGapMs: _slowRaceGapMs,
         )
@@ -572,17 +595,54 @@ class RipperDownloader {
   // the speed is still unknown, and a range still splits into at least one piece per
   // node: the total bandwidth only grows by spreading over hosts, and the hedges
   // against a stalling one need more than a single request to work with.
+  //
+  // slowFollowing: a slow link's range that is not a start's, of this kind.
+  // Its size is the proxy's doing (windows of [pieceBytes] a connection),
+  // and the nodes do not come into it: the link is one shaped path to the
+  // ground, which more hosts do not widen. The picture's is a piece for
+  // each connection; the sound's, a fraction of the picture's bytes, as few
+  // requests as [pieceBytes] makes it (one, as a rule). A start's ranges
+  // stay as they were, short, for the first picture.
   num _adaptiveMinChunk(
     RipperDownloadSettings settings,
     int rangeLength,
     int pieceLimit, [
     int hostCount = 4,
+    String? slowFollowing,
   ]) {
+    if (slowFollowing != null) {
+      return slowFollowing == 'audio'
+          ? _pieceBytes(settings)
+          : settings.minChunkBytes;
+    }
     if (_connectionBps == 0) return settings.minChunkBytes;
     final target = (_connectionBps * 0.6 / (64 * 1024)).floor() * 64 * 1024;
     final spread = (rangeLength / max(1, min(max(4, hostCount), pieceLimit)))
         .ceil();
     return max(settings.minChunkBytes, min(1024 * 1024, min(target, spread)));
+  }
+
+  /// What a piece of a slow link's range after a start is to be, in bytes:
+  /// as much as a connection has lately brought in the settings' pieceMs,
+  /// in steps of 64 KiB, from the least piece to
+  /// [RipperDownloadSettings.slowMostPieceBytes]. The least while no speed
+  /// is known, and on any other link. For the proxy, whose windows of the
+  /// picture are as many of these as there are connections.
+  ///
+  /// It finds its own size. A connection's speed is a piece's bytes over
+  /// its whole time, the wait for the first byte in it, so longer pieces
+  /// measure faster and are made longer still, until the link is full; and
+  /// when the link slows, the pieces shorten with it.
+  int get pieceBytes => _pieceBytes(config());
+
+  int _pieceBytes(RipperDownloadSettings settings) {
+    final least = settings.minChunkBytes;
+    if (!settings.slowLink || _connectionBps == 0) return least;
+    final want =
+        (_connectionBps * (settings.pieceMs / 1000) / (64 * 1024)).floor() *
+        64 *
+        1024;
+    return max(least, min(RipperDownloadSettings.slowMostPieceBytes, want));
   }
 
   // A second copy starts once a piece takes clearly longer than pieces have been
@@ -1723,6 +1783,9 @@ class RipperDownloader {
               range.length,
               pieceConcurrency,
               preferredUrls.length,
+              settings.slowLink && !options.startup
+                  ? options.kind ?? 'media'
+                  : null,
             )
           : maxSafeInteger,
     );

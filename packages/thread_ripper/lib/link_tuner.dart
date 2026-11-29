@@ -19,12 +19,15 @@
 // 2. How long the link was gone while pieces were asked for. The download
 //    ahead is twice the longest of the last hour and two minutes, ten
 //    minutes at least and twenty at most ([bufferSeconds]).
-// 3. What the video track downloaded at with 2, 4 and 6 connections
+// 3. What the video track downloaded at with 4, 6 and 2 connections
 //    ([noteSpeed]). The link's speed moves more from one minute to the next
-//    than the connections can change it, so the counts are tried in turn,
-//    one measurement each, and compared by their medians; a count replaces
-//    the one in use only when its median is a fifth better. Trying is done
-//    only while the player is not waiting on the download.
+//    than the connections can change it, so the counts are tried in turns,
+//    two measurements at a time, until each has six, and compared by their
+//    medians; a count replaces the one in use only when its median is a
+//    fifth better. Trying is done only while the player is not waiting on
+//    the download, and what was measured is kept for three hours.
+// 4. The same first bytes set how long a piece is to take
+//    ([pieceMsFor]), and with it how much is asked for in one request.
 //
 // Everything is kept in memory, for as long as the app runs, and shared by
 // the proxies of the videos played (each video has its own proxy).
@@ -123,11 +126,19 @@ class RipperLinkTuner {
   /// that has just slowed it does so to every piece. On the phone's first
   /// record the link was quick, the timeout went to the 8 s it could then
   /// go to, the link slowed, and a first byte came after 7.6 s.
-  static ({int firstByte, int stall, int hedge, int hedgeFloor, int raceGap})
+  static ({
+    int firstByte,
+    int stall,
+    int hedge,
+    int hedgeFloor,
+    int raceGap,
+    int piece,
+  })
   _timings(int p90, double floor) {
     int within(double want, int base, int least, int most) =>
         _round(max(want, base * floor)).clamp(least, most);
     return (
+      piece: pieceMsFor(p90),
       firstByte: within(
         4.0 * p90 + 2000,
         RipperDownloadSettings.slowFirstByteTimeoutMs,
@@ -161,6 +172,24 @@ class RipperLinkTuner {
     );
   }
 
+  /// How long a piece after a start's is to keep its connection
+  /// (RipperDownloadSettings.pieceMs), for a slowest tenth of [p90] ms:
+  /// twice that, within four to ten seconds.
+  ///
+  /// What it weighs. Every piece is a request, and a request waits for its
+  /// first byte and then comes in slowly at first, faster by the round trip
+  /// (a connection's start, which each request on this link begins anew):
+  /// the longer the piece, the less of its time is that. A flight's record
+  /// had pieces of 90 KiB take 3.4 s, 1.4 of them the wait, four
+  /// connections of them bringing 0.9 Mbit/s; a single request of 1.5 MiB
+  /// came at 4.8 once it had begun. Against that: a piece is handed to the player
+  /// whole, so this is also how long the player may get nothing while it
+  /// waits on the download; and a link that slows to a tenth while a piece
+  /// is on its way has that piece run into the minute a request may take.
+  ///
+  /// At the flight's 3.6 to 4.1 s this is 7 to 8 s, the wait a fifth of it.
+  static int pieceMsFor(int p90) => _round(2.0 * p90).clamp(4000, 10000);
+
   /// The settings in force: the same object until something changes.
   RipperDownloadSettings get settings {
     final now = _now();
@@ -189,7 +218,8 @@ class RipperLinkTuner {
         t.stall == before.stallTimeoutMs &&
         t.hedge == before.hedgeDelayMs &&
         t.hedgeFloor == before.hedgeFloorMs &&
-        t.raceGap == before.raceGapMs) {
+        t.raceGap == before.raceGapMs &&
+        t.piece == before.pieceMs) {
       return;
     }
     _settings = RipperDownloadSettings.slowLink(
@@ -197,13 +227,14 @@ class RipperLinkTuner {
       firstByteTimeoutMs: t.firstByte,
       stallTimeoutMs: t.stall,
       hedgeDelayMs: t.hedge,
+      pieceMs: t.piece,
       hedgeFloorMs: t.hedgeFloor,
       raceGapMs: t.raceGap,
     );
     onChange?.call(
       'time p90=$p90 to=${(share * 100).round()} '
       'fb=${t.firstByte} stall=${t.stall} hedge=${t.hedge}'
-      '/${t.hedgeFloor} gap=${t.raceGap}',
+      '/${t.hedgeFloor} gap=${t.raceGap} piece=${t.piece}',
     );
   }
 
@@ -255,11 +286,26 @@ class RipperLinkTuner {
   // -------------------------------------------------------------------
   // 3. The connections.
 
-  /// The counts tried, the one first set first.
-  static const counts = [4, 2, 6];
-  static const _speedKept = 6;
-  static const _speedFor = Duration(minutes: 20);
-  static const _speedLeast = 3;
+  /// The counts tried, the one first set first, then in the order they
+  /// are tried: a flight's record had 0.55 Mbit/s come in with 2
+  /// connections, 0.93 with 4 and 1.15 with 6 (every ten seconds of
+  /// download, over a hundred of each).
+  static const counts = [4, 6, 2];
+
+  /// That record is also why these are what they are. A measurement came
+  /// every minute and a half of playback, in bursts seconds apart, and a
+  /// count's ranged from 270 to 2370 kbit/s. With three needed of each
+  /// count and twenty minutes kept, the first were forgotten before the
+  /// last were in: the counts were tried in turn for the whole flight, a
+  /// third of it on the slowest, and the medians of three seconds apart
+  /// said nothing (2113, 1231 and 907 for 4, 2 and 6, all within fifteen
+  /// seconds).
+  static const _speedKept = 12;
+  static const _speedFor = Duration(hours: 3);
+  static const _speedLeast = 6;
+
+  /// A count being tried is given this many measurements at a time.
+  static const _turn = 2;
 
   /// A count replaces the one in use when its median is this much better.
   static const _better = 1.2;
@@ -268,6 +314,15 @@ class RipperLinkTuner {
     for (final count in counts) count: [],
   };
   int _concurrency = counts.first;
+
+  /// The count settled on: the one first set, until another is measured to
+  /// be better ([_pick]). [_concurrency] is this one, or one being tried.
+  int _settled = counts.first;
+
+  /// The measurements kept since the count was last changed, and whether
+  /// the next one is still to be passed over (see [noteSpeed]).
+  int _sinceChange = 0;
+  bool _settling = false;
 
   /// The connections in use.
   int get concurrency => _concurrency;
@@ -281,7 +336,7 @@ class RipperLinkTuner {
   }
 
   /// The median speed measured with [count] connections; null with too
-  /// few measurements in the last twenty minutes.
+  /// few measurements in the last three hours.
   int? medianWith(int count) {
     if (!_speeds.containsKey(count)) return null;
     final recent = _recent(count)..sort();
@@ -297,16 +352,26 @@ class RipperLinkTuner {
   /// [mayExplore]: the player is not waiting on the download, so a count
   /// that may be worse can be tried. The count for what comes next is then
   /// [concurrency].
+  ///
+  /// The first measurement after the count changed is passed over: the
+  /// pieces it was taken on were asked for with the count before.
   void noteSpeed(int kbps, {required bool mayExplore}) {
     if (kbps <= 0) return;
     final samples = _speeds[_concurrency];
     if (samples == null) return;
-    samples.add((kbps: kbps, at: _now()));
-    if (samples.length > _speedKept) samples.removeAt(0);
+    if (_settling) {
+      _settling = false;
+    } else {
+      samples.add((kbps: kbps, at: _now()));
+      if (samples.length > _speedKept) samples.removeAt(0);
+      _sinceChange++;
+    }
     final next = _pick(mayExplore);
     if (next == _concurrency) return;
     final from = _concurrency;
     _concurrency = next;
+    _sinceChange = 0;
+    _settling = true;
     onChange?.call(
       'conn $from>$next ${[
         for (final count in counts) '$count=${medianWith(count) ?? '?'}',
@@ -316,7 +381,12 @@ class RipperLinkTuner {
 
   int _pick(bool mayExplore) {
     if (mayExplore) {
-      // The count measured least, of those not measured enough: in turn,
+      // A count that is being tried has its turn out: every change costs a
+      // measurement ([noteSpeed]).
+      if (_sinceChange < _turn && _recent(_concurrency).length < _speedLeast) {
+        return _concurrency;
+      }
+      // The count measured least, of those not measured enough: in turns,
       // so that each is measured over the same minutes.
       int? least;
       var fewest = _speedLeast;
@@ -329,7 +399,11 @@ class RipperLinkTuner {
       }
       if (least != null) return least;
     }
-    // The best of those measured, if it is better enough than this one.
+    // The best of those measured takes the place of the one settled on, if
+    // it is better enough, or that one is not measured any more. Then back
+    // to the one settled on: a count that was only being tried is not
+    // stayed with for having been tried last (which left the flight on 2,
+    // its slowest, whenever nothing stood out).
     int? best;
     var bestSpeed = 0;
     for (final count in counts) {
@@ -339,11 +413,11 @@ class RipperLinkTuner {
         best = count;
       }
     }
-    if (best == null) return _concurrency;
-    final mine = medianWith(_concurrency);
-    // Not measured (it was being tried when trying had to stop): the best.
-    if (mine == null) return best;
-    return bestSpeed >= mine * _better ? best : _concurrency;
+    if (best != null) {
+      final settled = medianWith(_settled);
+      if (settled == null || bestSpeed >= settled * _better) _settled = best;
+    }
+    return _settled;
   }
 
   // -------------------------------------------------------------------
@@ -358,9 +432,10 @@ class RipperLinkTuner {
       '首字节超时 ${s.firstByteTimeoutMs / 1000} 秒，'
           '中途无数据 ${s.stallTimeoutMs / 1000} 秒，'
           '要第二份 ${s.hedgeFloorMs / 1000} 到 ${s.hedgeDelayMs / 1000} 秒，'
-          '起播换节点 ${s.raceGapMs / 1000} 秒',
+          '起播换节点 ${s.raceGapMs / 1000} 秒，'
+          '一片下 ${s.pieceMs / 1000} 秒',
       // With how many measurements each: a count without a speed is one
-      // with fewer than three, and whether any come in shows here.
+      // with fewer than six, and whether any come in shows here.
       '连接数 $_concurrency（${[
         for (final count in counts)
           '$count 条 ${medianWith(count) ?? '?'}'

@@ -67,7 +67,13 @@ abstract final class FlightLog {
     if (!recording) return;
     try {
       final now = DateTime.now();
-      final day = now.year * 10000 + now.month * 100 + now.day;
+      // A day's head again when the phone's time zone changes: the lines
+      // carry the phone's time of day, and a flight's record went from
+      // 21:30 to 18:30 with nothing in between to say why (FlightRecord
+      // reads the times by the zone their head names).
+      final day =
+          (now.year * 10000 + now.month * 100 + now.day) * 10000 +
+          now.timeZoneOffset.inMinutes;
       if (_dayWritten != day) {
         _dayWritten = day;
         _pending.add(

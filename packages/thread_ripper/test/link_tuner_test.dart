@@ -32,6 +32,7 @@ void main() {
       expect(first.hedgeDelayMs, 6000);
       expect(first.hedgeFloorMs, 3000);
       expect(first.raceGapMs, 2500);
+      expect(first.pieceMs, 4000);
       expect(first.concurrency, 4);
       firstBytes(900, 9);
       pass(const Duration(seconds: 30));
@@ -76,11 +77,27 @@ void main() {
       expect(s.hedgeDelayMs, 12000);
       expect(s.hedgeFloorMs, 6000);
       expect(s.raceGapMs, 6000);
+      // A piece is to take twice the slowest tenth, ten seconds at most.
+      expect(s.pieceMs, 10000);
+      expect(said.last, endsWith(' piece=10000'));
       firstBytes(9000, 60);
       pass(const Duration(seconds: 30));
       s = tuner.settings;
       expect(s.firstByteTimeoutMs, 30000);
       expect(s.stallTimeoutMs, 25000);
+    });
+
+    test('a piece is to take twice the slowest tenth, four to ten seconds', () {
+      expect(RipperLinkTuner.pieceMsFor(700), 4000);
+      expect(RipperLinkTuner.pieceMsFor(2000), 4000);
+      // A flight's record: 3.6 s over the whole of it, 4.1 as the tuner
+      // had it at the median.
+      expect(RipperLinkTuner.pieceMsFor(3600), 7000);
+      expect(RipperLinkTuner.pieceMsFor(4100), 8000);
+      expect(RipperLinkTuner.pieceMsFor(9000), 10000);
+      firstBytes(3600);
+      pass(const Duration(seconds: 30));
+      expect(tuner.settings.pieceMs, 7000);
     });
 
     test('the slowest tenth, not the rest', () {
@@ -214,26 +231,53 @@ void main() {
       pass(const Duration(seconds: 10));
     }
 
-    test('tried in turn, one measurement each', () {
-      expect(tuner.concurrency, 4);
+    /// Every count tried to the end: two measurements of the one first
+    /// set, then eight turns of three (the first of each passed over).
+    /// Returns the count each measurement was taken with.
+    List<int> tryAll(int Function(int count, int nth) kbps) {
       final used = <int>[];
-      for (var i = 0; i < 9; i++) {
+      for (var i = 0; i < 26; i++) {
         used.add(tuner.concurrency);
-        speed(1000);
+        speed(kbps(tuner.concurrency, i));
       }
-      expect(used, [4, 2, 6, 4, 2, 6, 4, 2, 6]);
-      expect(tuner.settings.concurrency, tuner.concurrency);
+      return used;
+    }
+
+    test('tried in turns of two, the first after a change passed over', () {
+      expect(tuner.concurrency, 4);
+      final used = tryAll((_, _) => 1000);
+      expect(used, [
+        4, 4, //
+        6, 6, 6, 2, 2, 2, 4, 4, 4, //
+        6, 6, 6, 2, 2, 2, 4, 4, 4, //
+        6, 6, 6, 2, 2, 2, //
+      ]);
+      // Six of each, the ones passed over not among them.
+      for (final count in RipperLinkTuner.counts) {
+        expect(tuner.medianWith(count), 1000);
+      }
+      // Nothing stood out: back on the one first set, not the last tried.
+      expect(tuner.concurrency, 4);
+      expect(tuner.settings.concurrency, 4);
+    });
+
+    test('too few measurements say nothing', () {
+      // Four of each: what a flight's record had the counts compared by
+      // was three, seconds apart.
+      for (var i = 0; i < 17; i++) {
+        speed(tuner.concurrency == 6 ? 3000 : 1000);
+      }
+      expect(tuner.medianWith(6), isNull);
+      expect(tuner.medianWith(4), isNull);
     });
 
     test('the best by its median, when a fifth better', () {
       // 4 and 2 the same, 6 half as fast again.
       const by = {4: 1000, 2: 1000, 6: 1500};
-      for (var i = 0; i < 9; i++) {
-        speed(by[tuner.concurrency]!);
-      }
+      tryAll((count, _) => by[count]!);
       expect(tuner.concurrency, 6);
       expect(tuner.medianWith(6), 1500);
-      expect(said.last, startsWith('conn '));
+      expect(said.last, 'conn 2>6 4=1000 6=1500 2=1000');
       // It stays there.
       for (var i = 0; i < 5; i++) {
         speed(1500);
@@ -242,77 +286,67 @@ void main() {
     });
 
     test('not for a tenth: the one in use stays', () {
-      const by = {4: 1000, 2: 1100, 6: 900};
-      for (var i = 0; i < 9; i++) {
-        speed(by[tuner.concurrency]!);
-      }
-      // The last one tried was 6, and 2 is a fifth better than it.
-      expect(tuner.concurrency, 2);
+      const by = {4: 1000, 2: 900, 6: 1100};
+      tryAll((count, _) => by[count]!);
+      expect(tuner.concurrency, 4);
       for (var i = 0; i < 4; i++) {
         speed(by[tuner.concurrency]!);
       }
-      expect(tuner.concurrency, 2);
+      expect(tuner.concurrency, 4);
     });
 
     test('one measurement that is far off does not decide', () {
-      // 2 as fast as 4, but for one window that straddled an outage.
-      final two = [1000, 50, 1000];
-      final four = [1000, 1000, 1000];
-      final six = [1000, 1000, 1000];
-      for (var i = 0; i < 9; i++) {
-        final list = switch (tuner.concurrency) {
-          2 => two,
-          4 => four,
-          _ => six,
-        };
-        speed(list.removeAt(0));
-      }
-      expect(tuner.medianWith(2), 1000);
-      // Nothing is a fifth better than the last one tried.
-      expect(tuner.concurrency, 6);
+      // 6 as fast as 4, but for one window that straddled an outage: the
+      // first that counts with 6 is the fourth of all.
+      tryAll((_, nth) => nth == 3 ? 50 : 1000);
+      expect(tuner.medianWith(6), 1000);
+      expect(tuner.concurrency, 4);
     });
 
     test('nothing is tried while the player waits on the download', () {
-      for (var i = 0; i < 6; i++) {
+      for (var i = 0; i < 8; i++) {
         speed(1000, mayExplore: false);
         expect(tuner.concurrency, 4);
       }
       expect(said, isEmpty);
     });
 
-    test('trying stops when the player begins to wait: back to the best', () {
-      speed(1000); // 4, then 2 is tried
-      speed(1000); // 2, then 6
+    test('trying stops when the player begins to wait: back at once', () {
+      speed(1000);
+      speed(1000); // 4 has had its turn: 6 is tried
       expect(tuner.concurrency, 6);
-      // 4 and 2 have one measurement each, 6 none: nothing is known to be
-      // better, and it stays where it is.
+      // Nothing is known of 6: back to the one first set.
       speed(900, mayExplore: false);
-      expect(tuner.concurrency, 6);
-      // Once 4 is measured enough, an unmeasured count gives way to it.
-      tuner = RipperLinkTuner(now: () => clock);
-      for (var i = 0; i < 3; i++) {
-        speed(1000, mayExplore: false);
-      }
-      speed(1000); // 4 measured: 2 is tried
-      expect(tuner.concurrency, 2);
-      speed(400, mayExplore: false);
       expect(tuner.concurrency, 4);
+      // And on with the trying when the player has enough again: a turn
+      // with 4 first, as after every change (one passed over, two that
+      // count), then 6, which has none yet.
+      for (var i = 0; i < 3; i++) {
+        expect(tuner.concurrency, 4);
+        speed(1000);
+      }
+      expect(tuner.concurrency, 6);
     });
 
     test('measured long ago, a count is tried again', () {
       const by = {4: 1000, 2: 1000, 6: 1500};
-      for (var i = 0; i < 9; i++) {
-        speed(by[tuner.concurrency]!);
-      }
+      tryAll((count, _) => by[count]!);
       expect(tuner.concurrency, 6);
-      // Twenty-five minutes on 6 alone.
-      for (var i = 0; i < 150; i++) {
+      // An hour on 6 alone: the others are still known.
+      for (var i = 0; i < 360; i++) {
+        speed(1500, mayExplore: false);
+      }
+      expect(tuner.medianWith(4), 1000);
+      speed(1500);
+      expect(tuner.concurrency, 6);
+      // Past three hours they are not.
+      for (var i = 0; i < 760; i++) {
         speed(1500, mayExplore: false);
       }
       expect(tuner.medianWith(4), isNull);
       expect(tuner.concurrency, 6);
       speed(1500);
-      expect(tuner.concurrency, isNot(6));
+      expect(tuner.concurrency, 4);
     });
   });
 
@@ -323,7 +357,8 @@ void main() {
       ..noteSpeed(1000, mayExplore: true)
       ..noteOutage(const Duration(minutes: 5));
     final s = tuner.settings;
-    expect(s.concurrency, 2);
+    // One measurement with 4: its turn is two.
+    expect(s.concurrency, 4);
     // What the downloader does to settings before it uses them.
     final normalized = s.normalized();
     expect(identical(normalized, s), isTrue);
@@ -334,6 +369,7 @@ void main() {
     expect(other.hedgeDelayMs, 3000);
     expect(other.hedgeFloorMs, 2000);
     expect(other.raceGapMs, 1500);
+    expect(other.pieceMs, s.pieceMs);
     expect(other.pieceRounds, 40);
     // A count no slow link is given.
     expect(
@@ -342,9 +378,10 @@ void main() {
           .concurrency,
       8,
     );
-    expect(tuner.describe(), contains('连接数 2'));
+    expect(tuner.describe(), contains('连接数 4'));
     // How many measurements each count has: one with 4, none with the rest.
-    expect(tuner.describe(), contains('4 条 ?〔1 个〕，2 条 ?〔0 个〕'));
+    expect(tuner.describe(), contains('4 条 ?〔1 个〕，6 条 ?〔0 个〕'));
+    expect(tuner.describe(), contains('一片下 4.0 秒'));
     expect(tuner.describe(), contains('提前缓冲 12 分钟'));
   });
 }

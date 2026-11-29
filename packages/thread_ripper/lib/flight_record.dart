@@ -10,10 +10,10 @@
 // (`# 2026-12-01 ...`). The kinds:
 //   hb 712 | hb x          a small request every 15 s: its time in ms, or
 //                          that it failed (the link was gone)
-//   open q= cn= so= px= kb=   a video opened: quality, the link coming
+//   open q= cn= so= px= kb= x=   a video opened: quality, the link coming
 //                          out in the mainland (its nodes are then used),
 //                          sound alone, through the proxy, bitrate of
-//                          picture and sound (kbit/s)
+//                          picture and sound (kbit/s), playback speed
 //   first ms= open=        its first moving picture, from the press and
 //                          from the player being given it
 //   play ms=               it plays (its sound alone too), from the press,
@@ -36,7 +36,8 @@
 //                          before it was wanted (the least the link does)
 //   api n= err= ms=p50/p90 the app's own requests of a minute
 //   ev name key=value      giveup (the picture), raise and down (a
-//                          quality above the lowest, and back), broke (a
+//                          quality above the lowest, and back; these
+//                          three with x=, the playback speed), broke (a
 //                          stream, opened again), gaveup (the proxy, on a
 //                          piece), bg, fg, on, off
 //   tune time|conn|buffer ...   the tuner changed the proxy's timings
@@ -162,8 +163,16 @@ class _Summary {
   /// one: the app was away, and what the link did meanwhile is not known.
   static const _hbGap = 50;
 
+  /// The hours east of UTC a day's head names (`UTC+11`, `UTC-3`).
+  static final _zone = RegExp(r'\bUTC([+-]\d{1,2})\b');
+
   _Summary read(Iterable<String> lines) {
     var day = 0;
+    // The seconds the lines' time of day is ahead of UTC, where their
+    // day's head says: a phone that changes its time zone on the way
+    // writes a head with the new one (FlightLog), and the times go on from
+    // each other instead of hours back or forth.
+    var ahead = 0;
     int? last;
     DateTime? firstDate;
     for (final raw in lines) {
@@ -172,6 +181,7 @@ class _Summary {
       if (text.startsWith('#')) {
         final said = text.substring(1).trim();
         _days.add(said);
+        ahead = 3600 * (int.tryParse(_zone.firstMatch(said)?[1] ?? '') ?? 0);
         // The day it names, counted from the first one named: the lines
         // after it carry the time of day alone.
         final named = DateTime.tryParse(said.split(' ').first);
@@ -192,7 +202,7 @@ class _Summary {
       final m = int.tryParse(clock[1]);
       final s = int.tryParse(clock[2]);
       if (h == null || m == null || s == null) continue;
-      var at = day * 86400 + h * 3600 + m * 60 + s;
+      var at = day * 86400 + h * 3600 + m * 60 + s - ahead;
       // Past midnight within a record.
       if (last != null && at < last - 3600) {
         day++;

@@ -264,6 +264,9 @@ List<Map<String, Object?>> runScenario(Map<String, Object?> scenario) {
     final settings = rawSettings['slowLink'] == true
         ? RipperDownloadSettings.slowLink(
             concurrency: rawSettings['concurrency']! as int,
+            pieceMs:
+                rawSettings['pieceMs'] as int? ??
+                RipperDownloadSettings.slowPieceMs,
           )
         : RipperDownloadSettings(
             concurrency: rawSettings['concurrency']! as int,

@@ -1020,6 +1020,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     if (away > const Duration(minutes: 1)) {
       _ripperClient = BtrRangeProxy.newClient();
     }
+    // 机上模式's connections to the nodes ([keepCdn]): open again now, not
+    // at the next look in up to 40 s.
+    if (_keepTimer != null) _keepTick();
     // Played to the end: nothing to resume (a log showed the end reopened,
     // and the reopen at the last frame showed no picture).
     final ended =
@@ -2150,15 +2153,13 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   /// TCP and TLS, before its first byte. A HEAD of each node's root, which
   /// answers at once and keeps its connection.
   static void warmCdn() {
-    if (!Pref.threadRipperEnabled) return;
+    final flight = FlightMode.on;
+    // 机上模式 plays through the proxy whatever is set.
+    if (!Pref.threadRipperEnabled && !flight) return;
     // 机上模式: where the link comes out, for the nodes below and for the
     // proxy's ([_newRipperProxy]).
     FlightExit.refresh();
     final inMainland = FlightExit.mainland == true;
-    final now = DateTime.now();
-    // Warm still (connections stay a minute), or in use.
-    if (now.difference(_warmedAt) < const Duration(seconds: 30)) return;
-    _warmedAt = now;
     final custom = Pref.threadRipperCustomHosts
         .map(RipperCdnResolver.normalizeHost)
         .whereType<String>()
@@ -2176,21 +2177,127 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
               ...RipperCdnResolver.mainlandHosts.take(2),
             ],
           };
-    final flight = FlightMode.on;
+    if (flight) {
+      // Kept open from here on, not only opened now ([keepCdn], which
+      // says why): what it has to go by when no video has played yet.
+      _keepDefault = hosts.take(2).toList();
+      keepCdn();
+      // Connections it keeps are there already: more would only be more
+      // handshakes beside the play address's request.
+      if (_keptAt != null) return;
+    }
+    final now = DateTime.now();
+    // Warm still (connections stay a minute), or in use.
+    if (now.difference(_warmedAt) < const Duration(seconds: 30)) return;
+    _warmedAt = now;
+    for (final host in hosts) {
+      _touchCdn(host, flight: flight);
+    }
+  }
+
+  /// A HEAD of [host]'s root on the proxies' client: opens a connection to
+  /// it, or keeps an idle one from being closed.
+  static void _touchCdn(String host, {required bool flight}) {
     final client = _ripperClient
       ..connectionTimeout = BtrRangeProxy.connectTimeout(slowLink: flight);
-    for (final host in hosts) {
-      () async {
-        try {
-          final request = await client.headUrl(Uri.https(host, '/'));
-          request.headers.set(HttpHeaders.userAgentHeader, BrowserUa.pc);
-          // A handshake over a satellite takes two seconds and more.
-          final response = await request.close().timeout(
-            Duration(seconds: flight ? 15 : 6),
-          );
-          await response.drain<void>();
-        } catch (_) {}
-      }();
+    () async {
+      try {
+        final request = await client.headUrl(Uri.https(host, '/'));
+        request.headers.set(HttpHeaders.userAgentHeader, BrowserUa.pc);
+        // A handshake over a satellite takes two seconds and more.
+        final response = await request.close().timeout(
+          Duration(seconds: flight ? 15 : 6),
+        );
+        await response.drain<void>();
+      } catch (_) {}
+    }();
+  }
+
+  // ---------------------------------------------------------------------
+  // 机上模式: connections to the nodes kept open between videos.
+  //
+  // A flight's record had a start take 7.8 s at the median, and its logs
+  // show where: the heads of the two tracks came 3.8 to 5.4 s after the
+  // play address, where a request on an open connection takes 1.4. The
+  // rest is the handshake, two round trips of a second each. [warmCdn]
+  // does not spare it there: it opens connections while the play address
+  // is fetched, which took 0.9 s, and a connection still in its handshake
+  // is not one a request can go out on (HttpClient opens another). And a
+  // node closes a connection left idle for a minute, so after a look
+  // through the list of videos every start began from nothing.
+  //
+  // So while the mode is on and the app in front, every 40 s a HEAD goes to
+  // the node the last video's bytes came from, on as many connections as
+  // the proxy uses, and to the next one on two. A few hundred bytes each:
+  // some ten kilobytes a minute.
+
+  static const _keepEvery = Duration(seconds: 40);
+
+  /// After the last video was opened or closed.
+  static const _keepFor = Duration(minutes: 10);
+
+  static Timer? _keepTimer;
+  static DateTime _keepUntil = DateTime(0);
+  static DateTime? _keptAt;
+  static List<String> _keepDefault = const [];
+  static List<String> _keepHosts = const [];
+
+  /// The proxies made in 机上模式 that are open, or were at the last look:
+  /// where their bytes come from, and whether any are coming now.
+  static final _keepProxies = <BtrRangeProxy>[];
+
+  /// Starts keeping the nodes' connections open, or goes on doing so for
+  /// another [_keepFor]. Nothing outside 机上模式.
+  static void keepCdn() {
+    if (!FlightMode.on) return;
+    _keepUntil = DateTime.now().add(_keepFor);
+    if (_keepTimer != null) return;
+    _keepTimer = Timer.periodic(_keepEvery, (_) => _keepTick());
+    // The first at once: a look through the list is rarely 40 s.
+    _keepTick();
+  }
+
+  static void _keepTick() {
+    final now = DateTime.now();
+    // Where the bytes came from, the video opened last having the say (one
+    // made ready for later has none yet); a proxy closed since the last
+    // look is read once more here.
+    var busy = false;
+    for (final proxy in _keepProxies) {
+      final used = proxy.hostsUsed;
+      if (used.isNotEmpty) _keepHosts = used.take(2).toList();
+      if (proxy.isClosed) continue;
+      // A video is open: on until some time after it is closed.
+      _keepUntil = now.add(_keepFor);
+      final since = proxy.sinceBytes;
+      if (since != null && since < const Duration(seconds: 20)) busy = true;
+    }
+    _keepProxies.removeWhere((proxy) => proxy.isClosed);
+    if (!FlightMode.on || now.isAfter(_keepUntil)) {
+      _keepTimer?.cancel();
+      _keepTimer = null;
+      _keptAt = null;
+      _keepProxies.clear();
+      return;
+    }
+    // Behind, iOS holds the sockets back: nothing goes out, and what was
+    // open is found dead on the way back.
+    final state = WidgetsBinding.instance.lifecycleState;
+    if (state != null && state != AppLifecycleState.resumed) {
+      _keptAt = null;
+      return;
+    }
+    final hosts = _keepHosts.isNotEmpty ? _keepHosts : _keepDefault;
+    if (hosts.isEmpty) return;
+    _keptAt = now;
+    // Bytes are coming: the connections are in use, and one more request
+    // to the node would open one more beside them.
+    if (busy) return;
+    final most = (FlightMode.tuner?.concurrency ?? 4).clamp(2, 6);
+    for (final (index, host) in hosts.indexed) {
+      for (var i = 0; i < (index == 0 ? most : 2); i++) {
+        _touchCdn(host, flight: true);
+      }
     }
   }
 
@@ -2204,7 +2311,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     final flight = FlightMode.on;
     FlightExit.refresh();
     final inMainland = FlightExit.mainland == true;
-    return BtrRangeProxy(
+    final proxy = BtrRangeProxy(
         client: _ripperClient
           ..connectionTimeout = BtrRangeProxy.connectTimeout(slowLink: flight),
         concurrency: flight
@@ -2224,6 +2331,11 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       ..onGaveUp = _noteProxyGaveUp
       // What the connection does, for the quality the next video starts on.
       ..onSpeed = _noteRipperSpeed;
+    if (flight) {
+      _keepProxies.add(proxy);
+      keepCdn();
+    }
+    return proxy;
   }
 
   DateTime _speedQuietUntil = DateTime(0);
@@ -2701,7 +2813,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       final hasSound =
           dataSource.audioSource?.isNotEmpty == true &&
           dataSource.audioCandidates?.isNotEmpty == true;
-      if (FlightMode.soundOnly) {
+      // At the speed this one plays at: a picture given up at three times
+      // its speed is tried at a slower one.
+      if (FlightMode.soundOnlyAt(_playbackSpeed.value)) {
         if (hasSound) onlyPlayAudio.value = true;
       } else if (FlightMode.byFallback) {
         FlightMode.byFallback = false;
@@ -2965,7 +3079,10 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           timer.cancel();
           _flightCarried = _flightWaited;
           FlightMode.raiseFailed();
-          FlightLog.event('down', {'wait': _flightWaited.round()});
+          FlightLog.event('down', {
+            'wait': _flightWaited.round(),
+            'x': _playbackSpeed.value,
+          });
           Utils.reportError(
             '[机上模式] 升的一档带不动，退回最低画质：等了 '
             '${_flightWaited.toStringAsFixed(0)} 秒，'
@@ -2995,22 +3112,32 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   /// [FlightMode.soundOnlyFor] has passed.
   void _giveUpPicture(Player player) {
     final position = _lastGoodPosition;
+    final speed = _playbackSpeed.value;
     Utils.reportError(
       '[机上模式] 画面带不动，改为只放声音：等了 ${_flightWaited.toStringAsFixed(0)} 秒'
       '${_flightGone == 0 ? '' : '（另有 $_flightGone 秒断网，不算）'}，'
       '位置 ${_seconds(position)}，已缓冲到 ${_seconds(player.state.buffer)}，'
-      '${_ripperProxy == null ? '直连' : '线程撕裂者 ${_ripperProxy!.concurrency} 线程'}',
+      '${_ripperProxy == null ? '直连' : '线程撕裂者 ${_ripperProxy!.concurrency} 线程'}，'
+      '$speed 倍速',
     );
-    FlightMode.giveUpPicture();
+    FlightMode.giveUpPicture(speed);
     FlightLog.event('giveup', {
       'wait': _flightWaited.round(),
       'gone': _flightGone,
+      'x': speed,
     });
     onlyPlayAudio.value = true;
+    // Faster than it is made: it may be the speed the link does not carry,
+    // not the picture, and the viewer is the one who can tell which they
+    // would rather have.
     SmartDialog.showToast(
-      '网速带不动画面，先只放声音\n'
-      '（${FlightMode.soundOnlyFor.inMinutes} 分钟后的视频再试画面；'
-      '想现在要画面，在播放器菜单里关掉「听视频」）',
+      speed > 1.01
+          ? '网速带不动 $speed 倍速的画面，先只放声音\n'
+                '（降低倍速后，在播放器菜单里关掉「听视频」就有画面；'
+                '${FlightMode.soundOnlyFor.inMinutes} 分钟内同样倍速的视频也只放声音）'
+          : '网速带不动画面，先只放声音\n'
+                '（${FlightMode.soundOnlyFor.inMinutes} 分钟后的视频再试画面；'
+                '想现在要画面，在播放器菜单里关掉「听视频」）',
       displayTime: const Duration(seconds: 5),
     );
     if (onReopenHere case final reopen?) {
@@ -3068,6 +3195,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       'so': onlyPlayAudio.value,
       'px': _ripperProxy != null,
       'kb': (source.bitrate ?? 0) ~/ 1000,
+      'x': _playbackSpeed.value,
     });
     _flightTick = 0;
     _flightPlayed = false;
@@ -4849,6 +4977,10 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     } catch (_) {}
   }
 
+  static const _flightHeartEvery = Duration(seconds: 15);
+  static const _flightHeartRest = Duration(minutes: 1);
+  static DateTime _flightHeartFrom = DateTime(0);
+
   // 记录播放记录
   Future<void>? makeHeartBeat(
     int progress, {
@@ -4869,8 +5001,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       return null;
     }
 
-    Future<void> send() {
-      return _lastHeartBeat = VideoHttp.heartBeat(
+    Future<bool> send({bool retry = true}) {
+      final sent = VideoHttp.heartBeat(
         aid: aid ?? _aid,
         bvid: bvid ?? _bvid,
         cid: cid ?? this.cid,
@@ -4879,12 +5011,34 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         seasonId: seasonId ?? _seasonId,
         subType: pgcType ?? _pgcType,
         videoType: videoType ?? _videoType,
+        retry: retry,
       );
+      _lastHeartBeat = sent;
+      return sent;
     }
 
     switch (type) {
       case .playing:
         if (progress - _heartDuration >= 5) {
+          // 机上模式: five seconds of the video are under two at three
+          // times its speed, and every report is a request over the
+          // satellite; one that fails was tried six times, while the next
+          // was already due. There: one in fifteen seconds, tried once,
+          // and none for a minute after one that got no answer (the link
+          // is gone). The reports that matter most are not these: the one
+          // at a pause and the one as the video is left say where it was
+          // left, and are tried as before.
+          if (FlightMode.on) {
+            final now = DateTime.now();
+            if (now.isBefore(_flightHeartFrom)) return null;
+            _flightHeartFrom = now.add(_flightHeartEvery);
+            _heartDuration = progress;
+            return send(retry: false).then((answered) {
+              if (!answered) {
+                _flightHeartFrom = DateTime.now().add(_flightHeartRest);
+              }
+            });
+          }
           _heartDuration = progress;
           return send();
         }

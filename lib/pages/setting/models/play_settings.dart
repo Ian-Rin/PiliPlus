@@ -62,7 +62,7 @@ List<SettingsModel> get playSettings => [
   const SwitchModel(
     title: '机上模式：网速好时升一档画质',
     subtitle:
-        '最近十分钟测到的网速是高一档画质码率的三倍以上，下一个视频就从高一档起播；'
+        '最近十分钟测到的网速是高一档画质码率（乘上倍速）的三倍以上，下一个视频就从高一档起播；'
         '带不动会当场退回最低画质，十分钟内不再升。画质高一档，流量约多一倍，'
         '套餐有流量上限时可以关掉',
     leading: Icon(Icons.hd_outlined),

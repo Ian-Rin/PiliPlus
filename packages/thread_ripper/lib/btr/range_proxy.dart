@@ -103,6 +103,7 @@ class BtrRangeProxy {
       case 'start':
         final id = ++_transferSeq;
         _stats.requests++;
+        if (event['url'] case final Uri url) _transferHost[id] = url.host;
         _awaitingFirstByte[id] = now;
         if (_inFlight++ == 0) _silentSince = now;
         return id;
@@ -112,7 +113,11 @@ class BtrRangeProxy {
           tuner?.noteOutage(Duration(milliseconds: _troubleLast - since));
         }
         _bytesAt = now;
-        _stats.bytes += (event['bytes'] as int?) ?? 0;
+        final bytes = (event['bytes'] as int?) ?? 0;
+        _stats.bytes += bytes;
+        if (_transferHost[event['id']] case final host?) {
+          _hostBytes[host] = (_hostBytes[host] ?? 0) + bytes;
+        }
         if (_awaitingFirstByte.remove(event['id']) case final asked?) {
           if (_stats.firstByteMs.length < RipperLinkStats._kept) {
             _stats.firstByteMs.add(now - asked);
@@ -124,6 +129,7 @@ class BtrRangeProxy {
         }
         _silentSince = now;
       case 'done' || 'error' || 'cancel':
+        _transferHost.remove(event['id']);
         final asked = _awaitingFirstByte.remove(event['id']);
         if (_inFlight > 0) _inFlight--;
         switch (event['phase']) {
@@ -143,6 +149,20 @@ class BtrRangeProxy {
     }
     return null;
   }
+
+  final _transferHost = <int, String>{};
+  final _hostBytes = <String, int>{};
+
+  /// The nodes this proxy's bytes came from, the one that brought most
+  /// first: the ones the next video's requests are likely to go to, for an
+  /// app that keeps connections to them open meanwhile (its 机上模式, where
+  /// opening one is two round trips of a second each).
+  List<String> get hostsUsed =>
+      _hostBytes.keys.toList()
+        ..sort((a, b) => _hostBytes[b]!.compareTo(_hostBytes[a]!));
+
+  /// [close] was called.
+  bool get isClosed => _closed;
 
   /// What the requests to the CDN did since this was last asked (see
   /// [RipperLinkStats]), for the app's record of a flight.
@@ -252,8 +272,9 @@ class BtrRangeProxy {
 
   /// A link like an airliner's satellite Wi-Fi (the app's 机上模式): the
   /// downloader's timings for one ([RipperDownloadSettings.slowLink], which
-  /// says what was measured there), and windows a quarter the size
-  /// ([_windowBytes]). No automatic thread count with it.
+  /// says what was measured there), and windows of its own: a quarter the
+  /// size at a start, then as much as its connections bring in some
+  /// seconds ([slowWindowBytes]). No automatic thread count with it.
   final bool slowLink;
 
   /// Sets a slow link's timings and connections by what the link does, and
@@ -675,9 +696,10 @@ class BtrRangeProxy {
     var from = at ?? head.length;
     final last = min(total - 1, from + bytes - 1);
     var first = true;
+    var size = 0;
     final pieces = <RipperPiece>[];
     do {
-      final size = _windowBytes(kind: track.kind, first: first);
+      size = _windowBytes(kind: track.kind, first: first, before: size);
       pieces.add(RipperPiece(0, from, min(total - 1, from + size - 1)));
       from += size;
       first = false;
@@ -784,9 +806,10 @@ class BtrRangeProxy {
       '${pieces.isEmpty ? '' : '，和前面 ${pieces.length} 个分片（字节 ${pieces.first.start} 起）'}',
     );
     var from = at;
+    var size = 0;
     for (final first in const [true, false]) {
       if (from >= total) break;
-      final size = _windowBytes(kind: track.kind, first: first);
+      size = _windowBytes(kind: track.kind, first: first, before: size);
       pieces.add(RipperPiece(0, from, min(total - 1, from + size - 1)));
       from += size;
     }
@@ -833,9 +856,10 @@ class BtrRangeProxy {
         );
       }
       var from = at;
+      var size = 0;
       for (final first in const [true, false]) {
         if (from >= total) break;
-        final size = _windowBytes(kind: audio.kind, first: first);
+        size = _windowBytes(kind: audio.kind, first: first, before: size);
         pieces.add(RipperPiece(0, from, min(total - 1, from + size - 1)));
         from += size;
       }
@@ -940,8 +964,56 @@ class BtrRangeProxy {
     (_, false) => (slowLink ? 512 : 2048) * 1024,
   };
 
-  int _windowBytes({required String kind, required bool first}) =>
-      windowBytes(kind: kind, first: first, slowLink: slowLink);
+  /// The most a slow link's window is, picture and sound, and the most of
+  /// them a request downloads ahead ([maxAheadWindows] at most).
+  static const _slowMostVideoWindow = 4 * 1024 * 1024;
+  static const _slowMostAudioWindow = 512 * 1024;
+  static const _slowMostAhead = 4;
+
+  /// A slow link's window after a request's first, for pieces of [piece]
+  /// bytes (RipperDownloader.pieceBytes) on [connections] connections: no
+  /// less than [windowBytes]'s.
+  ///
+  /// The picture's is a piece for every connection: each connection then
+  /// has one request that lasts as long as a piece is meant to, where a
+  /// window of half a megabyte in four made requests of 128 KiB, each a
+  /// wait of a round trip and more for two seconds of download. The
+  /// sound's is one piece, an eighth of the picture's bytes at the lowest
+  /// quality and until then a third of the requests.
+  ///
+  /// No more than twice [before], the window before it in the same run
+  /// (0: none to go by). A piece is handed to the player whole, and after
+  /// a start or a seek the player has seconds in hand, not a piece's worth:
+  /// the windows of a run are 256 KiB, then half a megabyte as they always
+  /// were, and double from there.
+  static int slowWindowBytes({
+    required String kind,
+    required int piece,
+    required int connections,
+    int before = 0,
+  }) {
+    final least = windowBytes(kind: kind, first: false, slowLink: true);
+    var most = kind == 'audio'
+        ? min<int>(_slowMostAudioWindow, piece)
+        : min<int>(_slowMostVideoWindow, piece * max<int>(1, connections));
+    if (before > 0) most = min<int>(most, 2 * before);
+    return max<int>(least, most);
+  }
+
+  /// [before]: the bytes of the window before this one in the same run of
+  /// windows (a slow link's grow from one to the next: [slowWindowBytes]).
+  int _windowBytes({
+    required String kind,
+    required bool first,
+    int before = 0,
+  }) => slowLink && !first
+      ? slowWindowBytes(
+          kind: kind,
+          piece: _downloader.pieceBytes,
+          connections: _downloader.config().concurrency,
+          before: before,
+        )
+      : windowBytes(kind: kind, first: first, slowLink: slowLink);
 
   /// Upstream's download() of the compatibility mode, for one window, with
   /// every piece checked against the window and the file. [startup] is
@@ -1130,8 +1202,14 @@ class BtrRangeProxy {
         var heldBack = false;
         // A slow link's windows are a quarter the size, and so is what a
         // run has to bring before it is a measurement.
+        // And its windows are as much as it brings in some seconds
+        // ([slowWindowBytes]): when it slows, the one on its way takes a
+        // minute, and that is a speed to know, not an app that stood still.
         final meter = track.kind == 'video' && onSpeed != null
-            ? RipperSpeedMeter(minBytes: (slowLink ? 1 : 2) * 1024 * 1024)
+            ? RipperSpeedMeter(
+                minBytes: (slowLink ? 1 : 2) * 1024 * 1024,
+                maxGapMs: slowLink ? 90000 : 30000,
+              )
             : null;
         var windows = 0;
         var epoch = _speedEpoch;
@@ -1170,8 +1248,15 @@ class BtrRangeProxy {
         // queued behind it for connections (a lower priority).
         // Short of a window downloaded ahead that starts inside it (mpv
         // began a fragment before the one expected): the next is that one.
+        // The window before, for a slow link's, which grow from one to the
+        // next ([slowWindowBytes]).
+        var before = 0;
         RipperPiece windowAt(int from, {required bool first}) {
-          final size = _windowBytes(kind: track.kind, first: first);
+          final size = _windowBytes(
+            kind: track.kind,
+            first: first,
+            before: before,
+          );
           var last = min(end, from + size - 1);
           if (track.warmForStart && track.warm.isNotEmpty) {
             final ahead = track.warm.first.piece.start;
@@ -1198,13 +1283,19 @@ class BtrRangeProxy {
           }
         }
         var nextAt = ahead.isEmpty ? end + 1 : ahead.last.piece.end + 1;
+        if (ahead.isNotEmpty) before = ahead.last.piece.length;
+        // A slow link's windows are up to eight times the size they were,
+        // and each is held whole until mpv takes it: half as many ahead.
+        final mostAhead = slowLink
+            ? min(maxAheadWindows, _slowMostAhead)
+            : maxAheadWindows;
         var depth = 1;
         while (ahead.isNotEmpty) {
           final current = ahead.removeFirst();
           final next = current.piece.end + 1;
           depth = current.complete
               ? max(1, depth - 1)
-              : min(maxAheadWindows, depth * 2);
+              : min(mostAhead, depth * 2);
           // For the meter: taken before it had all arrived, mpv waits on
           // the download; arrived already, only its own speed is known.
           final waited = !current.complete;
@@ -1229,11 +1320,13 @@ class BtrRangeProxy {
           while (ahead.length < depth && nextAt <= end && !job.signal.aborted) {
             if (_takeWarm(track, nextAt, end) case final warm?) {
               nextAt = warm.piece.end + 1;
+              before = warm.piece.length;
               ahead.add(warm);
               continue;
             }
             final window = windowAt(nextAt, first: false);
             nextAt = window.end + 1;
+            before = window.length;
             // Each further one behind the one before for connections.
             ahead.add(
               _window(

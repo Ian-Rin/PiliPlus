@@ -8,6 +8,7 @@ import 'package:PiliPlus/http/browser_ua.dart';
 import 'package:PiliPlus/http/constants.dart';
 import 'package:PiliPlus/http/init.dart';
 import 'package:PiliPlus/http/loading_state.dart';
+import 'package:PiliPlus/http/retry_interceptor.dart';
 import 'package:PiliPlus/models/common/account_type.dart';
 import 'package:PiliPlus/models/common/video/video_type.dart';
 import 'package:PiliPlus/models/home/rcmd/result.dart';
@@ -789,7 +790,9 @@ abstract final class VideoHttp {
   }
 
   // 视频播放进度
-  static Future<void> heartBeat({
+  /// True if the server answered. [retry] false: tried once (see
+  /// RetryInterceptor.noRetry).
+  static Future<bool> heartBeat({
     Object? aid,
     Object? bvid,
     required Object cid,
@@ -798,9 +801,10 @@ abstract final class VideoHttp {
     Object? seasonId,
     Object? subType,
     required VideoType videoType,
-  }) {
+    bool retry = true,
+  }) async {
     final isPugv = videoType == VideoType.pugv;
-    return Request().post(
+    final response = await Request().post(
       Api.heartBeat,
       data: {
         if (isPugv) 'aid': ?aid else 'bvid': ?bvid,
@@ -812,8 +816,13 @@ abstract final class VideoHttp {
         'played_time': progress,
         'csrf': Accounts.heartbeat.csrf,
       },
-      options: Options(contentType: Headers.formUrlEncodedContentType),
+      options: Options(
+        contentType: Headers.formUrlEncodedContentType,
+        extra: retry ? null : {RetryInterceptor.noRetry: true},
+      ),
     );
+    // -1: no answer (Request.post).
+    return response.statusCode != -1;
   }
 
   static Future<void> medialistHistory({
