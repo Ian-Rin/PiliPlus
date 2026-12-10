@@ -7,6 +7,7 @@ import 'package:PiliPlus/common/widgets/loading_widget/loading_widget.dart';
 import 'package:PiliPlus/common/widgets/selection_text.dart';
 import 'package:PiliPlus/services/logger.dart';
 import 'package:PiliPlus/utils/date_utils.dart';
+import 'package:PiliPlus/utils/log_file.dart';
 import 'package:PiliPlus/utils/page_utils.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
@@ -27,12 +28,14 @@ class LogsPage extends StatefulWidget {
 }
 
 class _LogsPageState extends State<LogsPage> {
-  /// One card for the entries that say the same ([_sameAs]): the newest
+  /// One card for the entries that say the same ([LogFile.sameAs]): the newest
   /// of them, with how many there are. The newest group first.
   List<_ExpandedItem<Report>> logsContent = [];
 
   /// Every entry, the newest first.
   List<Report> _all = const [];
+
+  int get _total => logsContent.fold(0, (sum, group) => sum + group.count);
   _ExpandedItem<_DeviceInfo>? _deviceInfo;
   late bool enableLog = Pref.enableLog;
 
@@ -57,7 +60,11 @@ class _LogsPageState extends State<LogsPage> {
     final logsPath = await LoggerUtils.getLogsPath();
     _all = (await logsPath.readAsLines()).reversed.map((i) {
       try {
-        return Report.fromJson(jsonDecode(i));
+        final json = jsonDecode(i);
+        final report = Report.fromJson(json);
+        if (json['n'] case final int n) _standsFor[report] = n;
+        if (json['spread'] case final List spread) _spreadOf[report] = spread;
+        return report;
       } catch (e, s) {
         return Report(
           'Parse log failed: $e\n\n\n$i',
@@ -72,9 +79,11 @@ class _LogsPageState extends State<LogsPage> {
     }).toList();
     final groups = <String, _ExpandedItem<Report>>{};
     for (final log in _all) {
-      final group = groups.putIfAbsent(_sameAs(log), () => _ExpandedItem(log))
-        ..count += 1;
-      if (group.recent.length < 3) group.recent.add(log);
+      final text = log.error.toString();
+      groups.putIfAbsent(LogFile.sameAs(text), () => _ExpandedItem(log))
+        ..count += _standsFor[log] ?? 1
+        ..spread.add(text)
+        ..spread.merge(_spreadOf[log]);
     }
     logsContent = groups.values.toList();
     if (mounted) {
@@ -119,7 +128,7 @@ class _LogsPageState extends State<LogsPage> {
     final sb = StringBuffer(_info);
     if (_all.isNotEmpty) {
       sb.writeln(
-        '------- 共 ${_all.length} 条，'
+        '------- 共 $_total 条，'
         '${format(_all.last.dateTime)} 到 ${format(_all.first.dateTime)} '
         '-------',
       );
@@ -134,10 +143,12 @@ class _LogsPageState extends State<LogsPage> {
     if (groups.length > 40) sb.writeln('另有 ${groups.length - 40} 种');
     sb.writeln('------- 最多的几种，各自最近一条 -------');
     for (final group in groups.take(most)) {
-      final text = _brief(group.item);
-      sb.write(
-        text.length > longest ? '${text.substring(0, longest)}…\n' : text,
-      );
+      final text = _brief(group.item, '');
+      sb
+        ..write(
+          text.length > longest ? '${text.substring(0, longest)}…\n' : text,
+        )
+        ..write(group.note.isEmpty ? '' : '（${group.note}）\n');
     }
     _copied(sb.toString());
   }
@@ -261,20 +272,18 @@ class _LogsPageState extends State<LogsPage> {
   }
 }
 
-/// What [report] says, without what differs from one time to the next:
-/// its first line (the second too where the first is only the words in
-/// square brackets, as of mpv 报错), addresses and numbers left out. Entries
-/// the same in this are one card.
-String _sameAs(Report report) {
-  final lines = report.error.toString().trimLeft().split('\n');
-  var head = lines.first.trimRight();
-  if (head.endsWith(']') && lines.length > 1) head = '$head ${lines[1]}';
-  head = head.replaceAll(_address, 'URL').replaceAll(_number, 'N');
-  return head.length > 160 ? head.substring(0, 160) : head;
-}
+/// Of an entry that stands for more after a tidying ([LogFile.tidy]): how
+/// many, and where they differed.
+final _standsFor = Expando<int>();
+final _spreadOf = Expando<Object>();
 
-final _address = RegExp(r'https?://\S+');
-final _number = RegExp(r'\d+');
+/// `共 N 条，不同：…` of [count] entries that say what [text] says, [spread]
+/// being where they differed; empty of one alone.
+String _noteOf(int count, LogSpread spread, String text) {
+  if (count < 2) return '';
+  final differed = spread.describe(text);
+  return '共 $count 条${differed.isEmpty ? '' : '，不同：$differed'}';
+}
 
 typedef _DeviceInfo = (
   Map<String, dynamic>,
@@ -420,9 +429,7 @@ class _ReportCard extends StatelessWidget {
                   overflow: .ellipsis,
                 ),
                 Text(
-                  report.count > 1
-                      ? '$dateTime · 共 ${report.count} 条'
-                      : dateTime,
+                  report.note.isEmpty ? dateTime : '$dateTime · ${report.note}',
                   style: TextStyle(
                     height: 1.2,
                     color: colorScheme.outline,
@@ -437,11 +444,8 @@ class _ReportCard extends StatelessWidget {
             iconSize: 22,
             tooltip: '复制',
             onPressed: () {
-              // The newest few of them.
               Utils.copyText(
-                '```\n'
-                '${report.count > report.recent.length ? '同样的共 ${report.count} 条，最近 ${report.recent.length} 条：\n' : ''}'
-                '${report.recent.map(_brief).join('\n')}```',
+                '```\n${_brief(report.item, report.note)}```',
                 needToast: false,
               );
               ScaffoldMessenger.of(context).showSnackBar(
@@ -538,18 +542,26 @@ class _ReportCard extends StatelessWidget {
 }
 
 /// [report] as it is copied: when and on which build, what, and the stack
-/// where there is one. Not the device's and the app's description, which
-/// the card on top copies.
-String _brief(Report report) {
+/// where there is one; then [note], or without one what a tidying left of
+/// the entries it stands for. Not the device's and the app's description,
+/// which the card on top copies.
+String _brief(Report report, [String? note]) {
   final build = report.applicationParameters['buildNumber'];
   final stack = PrettyLogPrinter.formatStackString(
     report.stackTrace?.toString(),
     -1,
   );
+  final text = report.error.toString();
+  note ??= _noteOf(
+    _standsFor[report] ?? 1,
+    LogSpread()..merge(_spreadOf[report]),
+    text,
+  );
   return '------- ${DateFormatUtils.longFormatDs.format(report.dateTime)}'
       '${build == null ? '' : '（$build）'} -------\n'
-      '${report.error}\n'
-      '${stack == null || stack.isEmpty ? '' : '${stack.join('\n')}\n'}';
+      '$text\n'
+      '${stack == null || stack.isEmpty ? '' : '${stack.join('\n')}\n'}'
+      '${note.isEmpty ? '' : '（$note）\n'}';
 }
 
 Widget _card(List<Widget> contents) {
@@ -568,10 +580,16 @@ class _ExpandedItem<T> {
   bool isExpanded = false;
   final T item;
 
-  /// How many entries this card stands for, and the newest few of them
-  /// ([item] the first).
+  /// How many entries this card stands for ([item] the newest of them),
+  /// and where they differed.
   int count = 0;
-  final recent = <T>[];
+  final spread = LogSpread();
+
+  /// `共 N 条，不同：…` of a card that stands for more than one entry.
+  String get note => switch (item) {
+    final Report report => _noteOf(count, spread, report.error.toString()),
+    _ => '',
+  };
 
   _ExpandedItem(this.item);
 

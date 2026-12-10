@@ -56,14 +56,14 @@ class JsonFileHandler extends ReportHandler {
     }
   }
 
-  /// The first start of another build empties the file: what an earlier
-  /// build logged is mostly what this one was made to mend, and it buried
-  /// what this one logs.
+  /// The first start of another build tidies the file ([LogFile.tidy]):
+  /// of what earlier builds logged, each thing stays once, and does not
+  /// bury what this build logs.
   static Future<File> _newBuild(File file) async {
     try {
       const build = BuildConfig.commitHash;
       if (GStorage.setting.get(SettingBoxKey.logBuild) != build) {
-        await file.writeAsBytes(const [], flush: true);
+        await LogFile.tidy(file);
         await GStorage.setting.put(SettingBoxKey.logBuild, build);
       }
     } catch (_) {}
