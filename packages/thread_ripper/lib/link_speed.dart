@@ -1,6 +1,6 @@
 // What a link that comes and goes has carried lately, for one decision:
-// whether the next video may start a quality above its lowest (the app's
-// 机上模式, on an airliner's satellite Wi-Fi).
+// which of a video's qualities it may play ([RipperLinkSpeed.pick]; the
+// app's 弱网模式, on an airliner's satellite Wi-Fi).
 //
 // RipperSpeedMemory keeps one speed, the last measured, and a quality is
 // carried at half as much again. On such a link one measurement is a
@@ -74,6 +74,53 @@ class RipperLinkSpeed {
     return kbps != null &&
         bitsPerSecond > 0 &&
         bitsPerSecond * headroom <= kbps * 1000;
+  }
+
+  /// The quality to play of [offered]: the stream of the quality set first,
+  /// then those of the qualities below it, best first, each with the
+  /// bitrate of its picture and sound together in bits a second (0 if it
+  /// states none), played at [rate] (at twice the speed a stream needs twice
+  /// its bitrate). The best one [carries]; the lowest if it carries none,
+  /// which is also what nothing known and a raise that failed lately give.
+  int pick(
+    List<({int quality, int bandwidth})> offered, {
+    double rate = 1,
+    DateTime? now,
+  }) {
+    assert(offered.isNotEmpty);
+    final at = now ?? DateTime.now();
+    final times = rate > 1 ? rate : 1.0;
+    for (final stream in offered) {
+      if (carries((stream.bandwidth * times).round(), now: at)) {
+        return stream.quality;
+      }
+    }
+    return offered.last.quality;
+  }
+
+  /// The quality to go down to from [current], which kept playback waiting
+  /// on a link doing [kbps] meanwhile (null if that is not known): the best
+  /// of [offered] below it that [kbps] carries with [headroom], played at
+  /// [rate]; the lowest if it carries none. Null if [current] is the lowest
+  /// already, or not one of [offered].
+  int? lowerFrom(
+    List<({int quality, int bandwidth})> offered,
+    int current, {
+    int? kbps,
+    double rate = 1,
+  }) {
+    final at = offered.indexWhere((stream) => stream.quality == current);
+    if (at < 0 || at == offered.length - 1) return null;
+    final times = rate > 1 ? rate : 1.0;
+    if (kbps != null && kbps > 0) {
+      for (final stream in offered.skip(at + 1)) {
+        if (stream.bandwidth > 0 &&
+            stream.bandwidth * times * headroom <= kbps * 1000) {
+          return stream.quality;
+        }
+      }
+    }
+    return offered.last.quality;
   }
 
   /// The raised quality did not play, or nothing did.

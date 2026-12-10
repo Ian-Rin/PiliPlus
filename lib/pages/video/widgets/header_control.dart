@@ -580,7 +580,7 @@ class HeaderControlState extends State<HeaderControl>
                               onTap: () {
                                 plPlayerController.onlyPlayAudio.value =
                                     !onlyPlayAudio;
-                                // The viewer's from here on: 机上模式
+                                // The viewer's from here on: 弱网模式
                                 // neither undoes it nor gives the picture
                                 // up again at once.
                                 FlightMode.viewerChose(
@@ -940,6 +940,9 @@ class HeaderControlState extends State<HeaderControl>
                           ..plPlayerController.cacheVideoQa = newQa.code
                           ..currentVideoQa.value = newQa
                           ..updatePlayer();
+                        // 弱网模式: theirs, for this video and to start
+                        // the ones after it on.
+                        if (FlightMode.on) FlightMode.handPicked();
 
                         SmartDialog.showToast("画质已变为：${newQa.desc}");
 

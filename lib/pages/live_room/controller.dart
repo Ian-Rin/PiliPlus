@@ -42,6 +42,7 @@ import 'package:PiliPlus/utils/duration_utils.dart';
 import 'package:PiliPlus/utils/extension/get_ext.dart';
 import 'package:PiliPlus/utils/extension/iterable_ext.dart';
 import 'package:PiliPlus/utils/extension/rx_ext.dart';
+import 'package:PiliPlus/utils/flight_mode.dart';
 import 'package:PiliPlus/utils/global_data.dart';
 import 'package:PiliPlus/utils/num_utils.dart';
 import 'package:PiliPlus/utils/platform_utils.dart';
@@ -135,7 +136,15 @@ class LiveRoomController extends GetxController
     );
   }
 
+  /// 弱网模式: the room plays the lowest quality it has, until the viewer
+  /// picks one in it ([changeQn]).
+  bool _flightQn = false;
+
   Future<void> queryLiveUrl({bool autoFullScreenFlag = false}) async {
+    if (currentQn.value == null && FlightMode.on) {
+      _flightQn = true;
+      currentQn.value = LiveQuality.flunt;
+    }
     currentQn.value ??= .fromCode(
       await ConnectivityUtils.isWiFi
           ? Pref.liveQuality
@@ -172,6 +181,25 @@ class LiveRoomController extends GetxController
       isPortrait.value = response.isPortrait ?? false;
       stream = playurl.stream;
       _initStreamIndex();
+      // The server gives what it sees fit where a room has not the quality
+      // asked for: asked once more, for the lowest it says it has.
+      if (_flightQn) {
+        _flightQn = false;
+        final item = stream
+            .getOrFirst(streamIndex)
+            .format
+            .getOrFirst(formatIndex)
+            .codec
+            .getOrFirst(codecIndex);
+        LiveQuality? lowest;
+        for (final qn in item.acceptQn) {
+          if (lowest == null || qn.code < lowest.code) lowest = qn;
+        }
+        if (lowest != null && lowest.code < item.currentQn.code) {
+          currentQn.value = lowest;
+          return queryLiveUrl(autoFullScreenFlag: autoFullScreenFlag);
+        }
+      }
       await Future.wait([
         ?initLiveUrl(
           streamIndex: streamIndex,
@@ -296,6 +324,7 @@ class LiveRoomController extends GetxController
     if (currentQn.value == qn) {
       return null;
     }
+    _flightQn = false;
     currentQn.value = qn;
     return queryLiveUrl();
   }

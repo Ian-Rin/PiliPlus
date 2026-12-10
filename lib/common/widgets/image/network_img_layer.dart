@@ -97,7 +97,7 @@ class NetworkImgLayer extends StatelessWidget {
 
   static const _flightWidths = [96, 160, 240, 320, 480];
 
-  /// 机上模式: the picture is asked for at about the size it is shown (two
+  /// 弱网模式: the picture is asked for at about the size it is shown (two
   /// pixels a point, the larger of its sides, the next of a few sizes up,
   /// 480 at most), not as large as it was uploaded. The covers of a page
   /// of the home feed, of a search or of the history are then some 150 KB

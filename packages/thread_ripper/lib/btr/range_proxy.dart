@@ -155,7 +155,7 @@ class BtrRangeProxy {
 
   /// The nodes this proxy's bytes came from, the one that brought most
   /// first: the ones the next video's requests are likely to go to, for an
-  /// app that keeps connections to them open meanwhile (its 机上模式, where
+  /// app that keeps connections to them open meanwhile (its 弱网模式, where
   /// opening one is two round trips of a second each).
   List<String> get hostsUsed =>
       _hostBytes.keys.toList()
@@ -174,7 +174,7 @@ class BtrRangeProxy {
 
   /// How long ago bytes of a track last came from a CDN; null while none
   /// have. Tells a link that is gone (nothing comes, whatever is asked)
-  /// from one that is slow: the app's 机上模式 gives the picture up for the
+  /// from one that is slow: the app's 弱网模式 gives the picture up for the
   /// second, and waits out the first, through which the sound would not
   /// come either.
   Duration? get sinceBytes => switch (_bytesAt) {
@@ -270,7 +270,7 @@ class BtrRangeProxy {
   /// first 64 KiB) at once, before mpv asks for it.
   final bool prefetchHeads;
 
-  /// A link like an airliner's satellite Wi-Fi (the app's 机上模式): the
+  /// A link like an airliner's satellite Wi-Fi (the app's 弱网模式): the
   /// downloader's timings for one ([RipperDownloadSettings.slowLink], which
   /// says what was measured there), and windows of its own: a quarter the
   /// size at a start, then as much as its connections bring in some

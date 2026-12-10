@@ -11,7 +11,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
-/// 机上测量 (设置 → 播放器设置): what 机上模式 wrote down of the link and of
+/// 弱网测量 (设置 → 播放器设置): what 弱网模式 wrote down of the link and of
 /// playback (FlightLog), as a page of numbers; the network test
 /// (FlightProbe); and the ways to send both on after the flight.
 class FlightLogPage extends StatefulWidget {
@@ -110,7 +110,7 @@ class _FlightLogPageState extends State<FlightLogPage> {
     final padding = MediaQuery.viewPaddingOf(context);
     return Scaffold(
       appBar: AppBar(
-        title: const Text('机上测量'),
+        title: const Text('弱网测量'),
         actions: [
           PopupMenuButton(
             itemBuilder: (_) => [
@@ -135,10 +135,10 @@ class _FlightLogPageState extends State<FlightLogPage> {
         ),
         children: [
           Text(
-            '机上模式开着、「记录测量数据」也开着时，这里记下网络和播放的情况'
+            '弱网模式开着、「记录测量数据」也开着时，这里记下网络和播放的情况'
             '（每 15 秒一次小请求、每个视频的起播和卡顿、下载速度）。'
             '只存在手机里；下飞机后点右上角「复制汇总」或「分享完整记录」发出来，'
-            '用来调机上模式的参数。',
+            '用来调弱网模式的参数。',
             style: theme.textTheme.bodySmall?.copyWith(
               color: theme.colorScheme.outline,
             ),

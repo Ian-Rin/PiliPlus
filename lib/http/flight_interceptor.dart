@@ -1,9 +1,12 @@
 import 'package:PiliPlus/utils/flight_log.dart';
+import 'package:PiliPlus/utils/flight_mode.dart';
 import 'package:dio/dio.dart';
 
-/// 机上模式's record of the app's own requests (FlightLog.api): how long
-/// each took and whether the server answered. Before the retries, so that
-/// each try is one request. Does nothing while the record is off.
+/// The app's own requests, how long each took and whether the server
+/// answered: for 弱网模式's record (FlightLog.api, while that is on), and
+/// for telling a weak link by (FlightMode.auto; Bilibili's hosts only, a
+/// third party's server that is down is not the link). Before the retries,
+/// so that each try is one request.
 class FlightInterceptor extends Interceptor {
   static const _sentAt = 'flightSentAt';
 
@@ -11,9 +14,7 @@ class FlightInterceptor extends Interceptor {
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
     // Whatever goes wrong here must not be the request's failure.
     try {
-      if (FlightLog.recording) {
-        options.extra[_sentAt] = DateTime.now().millisecondsSinceEpoch;
-      }
+      options.extra[_sentAt] = DateTime.now().millisecondsSinceEpoch;
     } catch (_) {}
     handler.next(options);
   }
@@ -37,10 +38,11 @@ class FlightInterceptor extends Interceptor {
     try {
       final sent = options.extra.remove(_sentAt);
       if (sent is! int) return;
-      FlightLog.api(
-        DateTime.now().millisecondsSinceEpoch - sent,
-        answered: answered,
-      );
+      final ms = DateTime.now().millisecondsSinceEpoch - sent;
+      if (options.uri.host.contains('bili')) {
+        FlightMode.noteRequest(ms, answered: answered);
+      }
+      FlightLog.api(ms, answered: answered);
     } catch (_) {}
   }
 }

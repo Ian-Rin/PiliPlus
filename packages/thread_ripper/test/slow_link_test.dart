@@ -1,4 +1,4 @@
-// RipperDownloadSettings.slowLink (the app's 机上模式) on scripted networks
+// RipperDownloadSettings.slowLink (the app's 弱网模式) on scripted networks
 // like an airliner's satellite link, beside upstream's settings on the same
 // network: what the slow link's timings spare, and what they wait out.
 import 'dart:convert';

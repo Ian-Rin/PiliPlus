@@ -87,7 +87,7 @@ class RipperDownloadSettings {
   static const slowMostConcurrency = 8;
 
   /// Not upstream's: for a link like an airliner's satellite Wi-Fi (the
-  /// app's 机上模式). Measured on such flights: 0.6 to 0.8 s there and back,
+  /// app's 弱网模式). Measured on such flights: 0.6 to 0.8 s there and back,
   /// one TCP connection carrying 0.9 to 3.7 Mbit/s of a link shaped to
   /// about 4, a few percent of the packets lost, the link gone for seconds
   /// to minutes at a time. Upstream's timings are a ground network's, and

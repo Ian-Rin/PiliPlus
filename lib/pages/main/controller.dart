@@ -74,11 +74,11 @@ class MainController extends GetxController
   @override
   void onInit() {
     super.onInit();
-    // Not in 机上模式: nothing it finds can be downloaded there.
+    // Not in 弱网模式: nothing it finds can be downloaded there.
     if (Pref.autoUpdate && !Pref.flightMode) {
       Update.checkUpdate();
     }
-    // 机上模式's record of the link goes on from where the app is started,
+    // 弱网模式's record of the link goes on from where the app is started,
     // and where the link comes out is asked before the first video.
     FlightLog.sync();
     FlightExit.refresh();

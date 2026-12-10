@@ -972,7 +972,7 @@ class VideoDetailController extends GetxController
     );
   }
 
-  /// The sound a video starts on: the one set, or 机上模式's.
+  /// The sound a video starts on: the one set, or 弱网模式's.
   int get _audioQaWanted =>
       FlightMode.on ? FlightMode.audioQa : plPlayerController.cacheAudioQa;
 
@@ -989,8 +989,8 @@ class VideoDetailController extends GetxController
     int want, {
     int? forCid,
   }) {
-    // 机上模式: the lowest the video has, whatever is set or was measured
-    // elsewhere; or one above it.
+    // 弱网模式: by what its own account of the link says (FlightMode),
+    // not by the speed measured elsewhere.
     if (FlightMode.on && videos.isNotEmpty) {
       return _flightQuality(videos, response, want, forCid);
     }
@@ -1005,11 +1005,37 @@ class VideoDetailController extends GetxController
     return picked == offered.first.quality ? want : picked;
   }
 
-  /// 机上模式's quality for a video: its lowest, or the one above that
-  /// where the link has lately carried three times its picture and sound
-  /// (FlightMode.carries), never above the quality set ([want]). One step
-  /// and no more: what is spared goes into the ten minutes downloaded
-  /// ahead, which is what plays when the link is gone.
+  /// The streams 弱网模式 chooses among for a video: the stream of the
+  /// quality set ([want]), then those of the qualities below it, each with
+  /// the bitrate of its picture and of the sound it plays with together
+  /// ([_offeredStreams]). Null if they cannot be told.
+  List<({int quality, int bandwidth})>? _flightOffered(
+    List<VideoItem> videos,
+    PlayUrlModel response,
+    int want,
+  ) {
+    final offered = _offeredStreams(videos, response, want);
+    if (offered == null) return null;
+    final audios = response.dash?.audio;
+    final sound = audios == null || audios.isEmpty
+        ? 0
+        : VideoUtils.findTargetAudio(audios, FlightMode.audioQa).bandWidth ??
+              64000;
+    return [
+      for (final stream in offered)
+        (
+          quality: stream.quality,
+          bandwidth: stream.bandwidth > 0 ? stream.bandwidth + sound : 0,
+        ),
+    ];
+  }
+
+  /// 弱网模式's quality for a video: the best one the link has lately
+  /// carried twice over (FlightMode.pick), never above the quality set
+  /// ([want]), and its lowest while the link is not known. It was the
+  /// lowest or one step above it, whatever the link did: 480P at most, on
+  /// a link that carried more. The quality set as it is where the viewer
+  /// picked one by hand lately (FlightMode.handHolds).
   ///
   /// Decided once for a video ([forCid]) and kept ([_flightPick]): the
   /// next video's proxy is made ready minutes before it starts
@@ -1023,7 +1049,6 @@ class VideoDetailController extends GetxController
     int? forCid,
   ) {
     final qualities = videos.availableVideoQualities.toList()..sort();
-    final lowest = qualities.first;
     if (_flightPick case final pick?
         when forCid != null &&
             pick.cid == forCid &&
@@ -1031,31 +1056,11 @@ class VideoDetailController extends GetxController
             qualities.contains(pick.quality)) {
       return pick.quality;
     }
-    var picked = lowest;
-    if (qualities.length > 1 && qualities[1] <= want) {
-      try {
-        final up = VideoUtils.findTargetVideo(
-          videos,
-          qualities[1],
-          response.acceptQuality,
-          response.supportFormats!,
-          preferCodecs,
-        ).$4;
-        final audios = response.dash?.audio;
-        final sound = audios == null || audios.isEmpty
-            ? 0
-            : VideoUtils.findTargetAudio(audios, FlightMode.audioQa).bandWidth ??
-                  64000;
-        final picture = up.bandWidth ?? 0;
-        if (up.id == qualities[1] &&
-            picture > 0 &&
-            FlightMode.carries(
-              picture + sound,
-              speed: plPlayerController.playbackSpeed,
-            )) {
-          picked = up.id;
-        }
-      } catch (_) {}
+    var picked = qualities.first;
+    if (_flightOffered(videos, response, want) case final offered?) {
+      picked = FlightMode.handHolds
+          ? offered.first.quality
+          : FlightMode.pick(offered, rate: plPlayerController.playbackSpeed);
     }
     if (forCid != null) {
       _flightPick = (cid: forCid, quality: picked, at: DateTime.now());
@@ -1065,13 +1070,41 @@ class VideoDetailController extends GetxController
 
   ({int cid, int quality, DateTime at})? _flightPick;
 
-  /// A new video starts on [stream]: whether that is a step above its
-  /// lowest (机上模式), said in the start's log and to the viewer.
-  void _noteFlightRaise(List<VideoItem> videos, VideoItem stream) {
-    _flightRaisedTo = null;
+  /// The quality 弱网模式 has the video playing on, which it may change as
+  /// the video plays ([onFlightSpeed], [flightLower]), of [_flightStreams];
+  /// null once the viewer has picked a quality by hand, or where there is
+  /// nothing to choose among.
+  int? _flightAuto;
+  List<({int quality, int bandwidth})>? _flightStreams;
+  DateTime? _flightChangedAt;
+  DateTime? _flightLoweredAt;
+
+  /// A new video starts on [stream] in 弱网模式: watched from here on, and
+  /// a start above its lowest quality said in the start's log and to the
+  /// viewer.
+  void _noteFlightStart(
+    List<VideoItem> videos,
+    PlayUrlModel response,
+    VideoItem stream,
+    int want,
+  ) {
+    _flightAuto = null;
+    _flightStreams = null;
+    _flightChangedAt = null;
+    _flightLoweredAt = null;
+    _flightLater = FlightMode.on || videos.isEmpty
+        ? null
+        : (videos: videos, response: response, want: want);
     if (!FlightMode.on || videos.isEmpty) return;
-    if (stream.id <= videos.availableVideoQualities.reduce(min)) return;
-    _flightRaisedTo = stream.id;
+    final offered = _flightOffered(videos, response, want);
+    if (offered == null ||
+        offered.length < 2 ||
+        !offered.any((offer) => offer.quality == stream.id)) {
+      return;
+    }
+    _flightStreams = offered;
+    _flightAuto = stream.id;
+    if (stream.id == offered.last.quality) return;
     final kbps = FlightMode.linkKbps;
     FlightLog.event('raise', {
       'q': stream.id,
@@ -1080,43 +1113,172 @@ class VideoDetailController extends GetxController
       'x': plPlayerController.playbackSpeed,
     });
     final name = VideoQuality.fromCode(stream.id).shortDesc;
+    final byHand = FlightMode.handHolds;
     final speed = kbps == null ? '' : '约 ${(kbps / 1000).toStringAsFixed(1)} Mbit/s，';
     plPlayerController.noteBeforeOpen(
       DateTime.now(),
-      '机上模式：网速$speed升一档到 $name（码率 ${(stream.bandWidth ?? 0) ~/ 1000} kbit/s）',
+      byHand
+          ? '弱网模式：按手动选的画质从 $name 开始'
+          : '弱网模式：网速$speed从 $name 开始（码率 ${(stream.bandWidth ?? 0) ~/ 1000} kbit/s）',
     );
-    SmartDialog.showToast(
-      '网速够用，这个视频升一档到 $name',
-      displayTime: const Duration(seconds: 2),
-    );
+    if (!byHand) {
+      SmartDialog.showToast(
+        '网速够用，从 $name 开始',
+        displayTime: const Duration(seconds: 2),
+      );
+    }
   }
 
-  /// The quality this video was raised to in 机上模式 ([_flightQuality]);
-  /// null if it was not, or has been taken back ([flightStepDown]).
-  int? _flightRaisedTo;
+  /// 弱网模式: a speed was noted (PlPlayerController's onFlightSpeed, set
+  /// by the page showing). The video playing is raised to the best quality
+  /// the link has come to carry, in one change however many steps: a
+  /// change drops what the player downloaded ahead (mpv reads every track
+  /// anew), so there is none within [FlightMode.raiseGap] of the last, and
+  /// none for the end of a video.
+  /// What a video started outside 弱网模式 has, for [flightJoin].
+  ({List<VideoItem> videos, PlayUrlModel response, int want})? _flightLater;
 
-  /// 机上模式: the quality a step above the lowest kept playback waiting
-  /// (PlPlayerController's watch, [FlightMode.raisedWait]). The video is
-  /// opened again at [position] on its lowest quality, on the addresses it
-  /// has. False if this video was not raised, or the viewer has since
-  /// chosen a quality by hand: nothing is done then.
-  bool flightStepDown(Duration position) {
-    final raised = _flightRaisedTo;
-    _flightRaisedTo = null;
-    if (raised == null || isFileSource || isQuerying) return false;
-    final videos = data.dash?.video;
-    if (videos == null ||
-        videos.isEmpty ||
-        currentVideoQa.value?.code != raised) {
-      return false;
+  /// 弱网模式 went on by itself while this video plays: it is watched from
+  /// here on as one the mode started, at the quality it has, which is
+  /// lowered where playback goes on waiting ([flightLower]) and raised
+  /// again where the link carries it ([onFlightSpeed]). It is not opened
+  /// again for it now: what switched the mode on may be the app's
+  /// requests alone, with the video playing well from what it has.
+  void flightJoin() {
+    final later = _flightLater;
+    _flightLater = null;
+    if (later == null || _flightAuto != null || isFileSource || !FlightMode.on) {
+      return;
     }
-    final lowest = videos.availableVideoQualities.reduce(min);
-    if (lowest >= raised) return false;
-    _flightPick = (cid: cid.value, quality: lowest, at: DateTime.now());
+    final current = currentVideoQa.value?.code;
+    final offered = _flightOffered(later.videos, later.response, later.want);
+    // Not among them: picked by hand, above the quality set.
+    if (current == null ||
+        offered == null ||
+        offered.length < 2 ||
+        !offered.any((offer) => offer.quality == current)) {
+      return;
+    }
+    _flightStreams = offered;
+    _flightAuto = current;
+    plPlayerController.flightWatchNow();
+  }
+
+  void onFlightSpeed() {
+    final auto = _flightAuto;
+    final offered = _flightStreams;
+    if (auto == null || offered == null || !FlightMode.followsLink) return;
+    final player = plPlayerController;
+    if (isQuerying ||
+        player.processing ||
+        player.switchingVideoStream ||
+        isFileSource) {
+      return;
+    }
+    // Not the quality it was put on: picked by hand, and left at that.
+    if (currentVideoQa.value?.code != auto) {
+      _flightAuto = null;
+      return;
+    }
+    final state = player.videoPlayerController?.state;
+    if (state == null || !player.playerStatus.isPlaying || state.buffering) {
+      return;
+    }
+    if (state.duration > Duration.zero &&
+        state.duration - state.position < FlightMode.raiseGap) {
+      return;
+    }
+    // A raise throws away what is downloaded ahead: not from a buffer
+    // that is nearly empty.
+    if (state.buffer - state.position < FlightMode.raiseBuffer) return;
+    final now = DateTime.now();
+    if (_flightChangedAt case final at?
+        when now.difference(at) < FlightMode.raiseGap) {
+      return;
+    }
+    final to = FlightMode.pick(
+      offered,
+      // Held down for a faster look, it is the speed set that counts.
+      rate: player.longPressStatus.value
+          ? player.lastPlaybackSpeed
+          : player.playbackSpeed,
+    );
+    final toAt = offered.indexWhere((offer) => offer.quality == to);
+    final autoAt = offered.indexWhere((offer) => offer.quality == auto);
+    // Best first: a raise is to one before it.
+    if (toAt < 0 || autoAt < 0 || toAt >= autoAt) return;
+    if (data.dash?.video?.any((video) => video.id == to) != true) {
+      _flightAuto = null;
+      return;
+    }
+    final kbps = FlightMode.linkKbps;
+    final fromName = VideoQuality.fromCode(auto).shortDesc;
+    final toName = VideoQuality.fromCode(to).shortDesc;
+    FlightLog.event('raise', {
+      'q': to,
+      'kbps': kbps,
+      'kb': offered[toAt].bandwidth ~/ 1000,
+      'x': player.playbackSpeed,
+      'mid': 1,
+    });
+    Utils.reportError(
+      '[弱网模式] 升：$fromName → $toName，'
+      '网速约 ${kbps == null ? '?' : (kbps / 1000).toStringAsFixed(1)} Mbit/s，'
+      '位置 ${state.position.inSeconds}s / ${state.duration.inSeconds}s',
+    );
+    SmartDialog.showToast(
+      '网速够用了，画质升到 $toName',
+      displayTime: const Duration(seconds: 2),
+    );
+    _flightAuto = to;
+    _flightChangedAt = now;
+    currentVideoQa.value = VideoQuality.fromCode(to);
+    updatePlayer();
+  }
+
+  /// 弱网模式: the quality the video is on kept playback waiting
+  /// (PlPlayerController's watch, [FlightMode.lowerWait]). The video is
+  /// opened again at [position], on the addresses it has, on the best
+  /// quality below it that the link does now (FlightMode.lowerFrom); on
+  /// its lowest if it was lowered a moment ago already. What it went from
+  /// and to; null if nothing was done: it is on its lowest, or the viewer
+  /// picked its quality by hand.
+  String? flightLower(Duration position) {
+    final auto = _flightAuto;
+    final offered = _flightStreams;
+    if (auto == null || offered == null || isFileSource || isQuerying) {
+      return null;
+    }
+    if (currentVideoQa.value?.code != auto) {
+      _flightAuto = null;
+      return null;
+    }
+    final now = DateTime.now();
+    final lowest = offered.last.quality;
+    final again =
+        _flightLoweredAt != null &&
+        now.difference(_flightLoweredAt!) < FlightMode.raiseGap;
+    final to = auto == lowest
+        ? null
+        : again
+        ? lowest
+        : FlightMode.lowerFrom(
+            offered,
+            auto,
+            rate: plPlayerController.playbackSpeed,
+          );
+    if (to == null || data.dash?.video?.any((video) => video.id == to) != true) {
+      return null;
+    }
+    FlightMode.lowered();
+    _flightAuto = to;
+    _flightChangedAt = now;
+    _flightLoweredAt = now;
+    _flightPick = (cid: cid.value, quality: to, at: now);
     // A change of quality under way leaves the reopening to this.
     _qualityTurn++;
-    currentVideoQa.value = VideoQuality.fromCode(lowest);
-    firstVideo = findVideoByQa(lowest, setCodecs: true);
+    currentVideoQa.value = VideoQuality.fromCode(to);
+    firstVideo = findVideoByQa(to, setCodecs: true);
     videoUrl = VideoUtils.getCdnUrl(firstVideo.playUrls);
     _autoPlay.value = true;
     playedTime = position;
@@ -1124,7 +1286,13 @@ class VideoDetailController extends GetxController
       ..isBuffering.value = false
       ..buffered.value = 0;
     playerInit();
-    return true;
+    final fromName = VideoQuality.fromCode(auto).shortDesc;
+    final toName = VideoQuality.fromCode(to).shortDesc;
+    SmartDialog.showToast(
+      '网速带不动 $fromName，降到 $toName',
+      displayTime: const Duration(seconds: 3),
+    );
+    return '$fromName → $toName';
   }
 
   /// The stream that plays at the quality set ([want]), then those of the
@@ -1577,12 +1745,14 @@ class VideoDetailController extends GetxController
       firstVideo = targetVideo;
       currentDecodeFormats = targetDecode;
       currentVideoQa.value = VideoQuality.fromCode(targetQuality);
-      if (!fromReset) _noteFlightRaise(video, targetVideo);
+      if (!fromReset) {
+        _noteFlightStart(video, response, targetVideo, cacheVideoQa);
+      }
       // A new video: watched from the quality it starts on, up to the one
       // set. Opened again, the watch it has goes on.
       if (!fromReset) {
-        // Not in 机上模式: a few fast seconds of such a link are no reason
-        // to raise the quality, and there is none below the lowest.
+        // Not in 弱网模式, which watches the video by its own account of
+        // the link ([_noteFlightStart]).
         final offered = FlightMode.on
             ? null
             : _offeredStreams(video, response, cacheVideoQa);

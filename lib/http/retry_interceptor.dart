@@ -55,7 +55,7 @@ class RetryInterceptor extends Interceptor {
 
   /// In a request's `extra`, true: not tried again when the network fails
   /// it. For a report that is made every few seconds (playback's progress
-  /// in 机上模式): a flight's record had 151 failed requests in a minute
+  /// in 弱网模式): a flight's record had 151 failed requests in a minute
   /// without a link, one such report every two seconds and six tries of
   /// each.
   static const noRetry = 'noRetry';
@@ -113,7 +113,7 @@ class RetryInterceptor extends Interceptor {
         case DioExceptionType.sendTimeout:
         case DioExceptionType.unknown:
           NetworkErrorLog._note(err);
-          // 机上模式: a satellite link is gone for seconds at a time, and
+          // 弱网模式: a satellite link is gone for seconds at a time, and
           // two tries half a second and a second later were both inside one
           // such gap. Five, 1.5 s further apart each time (22 s of pauses).
           final flight = Pref.flightMode;

@@ -190,7 +190,7 @@ class AudioController extends GetxController
       );
     }
     ConnectivityUtils.isWiFi.then((isWiFi) {
-      // 机上模式: the 64 kbit/s sound, as a video's (FlightMode).
+      // 弱网模式: the 64 kbit/s sound, as a video's (FlightMode).
       cacheAudioQa = FlightMode.on
           ? FlightMode.audioQa
           : isWiFi

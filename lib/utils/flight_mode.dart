@@ -1,10 +1,14 @@
+import 'package:PiliPlus/http/init.dart';
 import 'package:PiliPlus/models/common/video/base_quality.dart';
+import 'package:PiliPlus/utils/flight_exit.dart';
 import 'package:PiliPlus/utils/flight_log.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
+import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:thread_ripper/link_speed.dart';
 import 'package:thread_ripper/link_tuner.dart';
+import 'package:thread_ripper/weak_link.dart';
 
-/// 机上模式: for an airliner's satellite Wi-Fi (设置 → 播放器设置).
+/// 弱网模式: for an airliner's satellite Wi-Fi (设置 → 播放器设置).
 ///
 /// What such a link is like, as measured on Xiamen Airlines' 787s and
 /// reported from others (docs/thread-ripper.md has the sources): 0.6 to
@@ -13,10 +17,13 @@ import 'package:thread_ripper/link_tuner.dart';
 /// and the link gone for seconds to minutes ("断联还是常态").
 ///
 /// With it on:
-/// - A video starts on its lowest quality and the 64 kbit/s sound: some
-///   300 kbit/s together, which one connection carries. One quality above
-///   that where the link has lately done three times its bitrate
-///   ([carries]); back on the lowest, there and then, if that did not play.
+/// - A video plays the best of its qualities the link has lately carried
+///   twice over ([pick]), up to the quality set, and its lowest while
+///   nothing is known; with the 64 kbit/s sound. As it plays, a quality
+///   that keeps playback waiting is lowered ([lowerWait]), and one the
+///   link has come to carry is raised to ([raiseGap]). A quality the
+///   viewer picked by hand is left alone, and the videos after it start on
+///   it for a while ([handPicked]).
 /// - What the link and playback do is written down (FlightLog), to set
 ///   this mode's figures by after the flight.
 /// - Meanwhile the figures that can be set from what the link does are
@@ -25,107 +32,229 @@ import 'package:thread_ripper/link_tuner.dart';
 /// - It plays through the thread-ripper proxy with a slow link's timings
 ///   (BtrRangeProxy.slowLink): few connections, nothing asked for twice,
 ///   long timeouts, and a link that is gone waited out, not given up.
-/// - The player keeps ten minutes ahead (Pref.initBuffer), and takes a few
-///   seconds more before it plays on after it ran dry.
-/// - The sound comes first: a picture that has kept playback waiting
-///   ([pictureWait]) is given up, the video opened again with its sound
-///   alone (8 KiB/s), and tried again [soundOnlyFor] later, or when the
-///   viewer asks for it (听视频 in the player's menu).
+/// - The player keeps ten minutes ahead, five where the mode is on by
+///   itself ([bufferSeconds], Pref.initBuffer), and takes a few seconds
+///   more before it plays on after it ran dry.
+/// - A picture that keeps playback waiting on its lowest quality
+///   ([pictureWait]) is the viewer's to give up: they are asked, and the
+///   video plays its sound alone (8 KiB/s) only if they say so, this video
+///   and no other. It was given up for them at first, and for ten minutes
+///   of videos after: "很强制", said the one who flew with it.
+/// - A live room plays its lowest quality, some seconds behind, and is
+///   opened again for as long as it breaks off (PlPlayerController).
 /// - A stream that broke off is opened again for minutes, and the API's
 ///   requests wait longer and are tried more often (Request, RetryInterceptor).
 /// - What a video page asks for beside the video is left out: the related
 ///   videos, the seek preview's pictures; and the update check at the start.
 abstract final class FlightMode {
+  /// On: set by the viewer, or switched on by itself ([auto]).
   static bool get on => Pref.flightMode;
+
+  /// On because the viewer set it. What the mode leaves out of a page (the
+  /// related videos, the seek preview's pictures) is left out only then.
+  static bool get setByHand => Pref.flightModeSet;
+
+  // -------------------------------------------------------------------
+  // On and off by itself.
+
+  /// Whether the link is a weak one, by what playback and the app's
+  /// requests do (RipperWeakLink, which says how): the mode is on while it
+  /// is, where the viewer has not switched that off (Pref.flightAuto). It
+  /// was a switch to set before a flight; a train's link is weak and good
+  /// by turns, and nobody sets a switch for that.
+  static final auto = RipperWeakLink(onChange: _autoChanged);
+
+  static void _autoChanged(bool weak) {
+    final why = weak ? auto.why() : null;
+    Pref.flightAutoOn = weak;
+    // Set by the viewer as well: on before and after, and nothing to do.
+    if (!Pref.flightModeSet) switched(byItself: true, why: why);
+  }
+
+  /// A second of playback waiting on the download, or played; a request of
+  /// the app's own, answered after [ms] or not at all; a stream that broke
+  /// off. Nothing is kept of them while the mode is not to switch itself.
+  static void noteWaited() {
+    if (Pref.flightAuto) auto.waited();
+  }
+
+  static void notePlayed() {
+    if (Pref.flightAuto) auto.played();
+  }
+
+  static void noteRequest(int ms, {required bool answered}) {
+    if (Pref.flightAuto) auto.request(ms: ms, answered: answered);
+  }
+
+  static void noteBrokeOff() {
+    if (Pref.flightAuto) auto.brokeOff();
+  }
+
+  /// Set by the video page showing (VideoDetailController.flightJoin):
+  /// the mode went on by itself while its video plays.
+  static void Function()? whilePlaying;
+
+  /// The setting for it was switched. Off: what it switched on goes off
+  /// with it.
+  static void autoSet(bool value) {
+    if (value) return;
+    final wasOn = Pref.flightAutoOn && !Pref.flightModeSet;
+    // Switched off by hand, and said as that.
+    auto
+      ..onChange = null
+      ..reset()
+      ..onChange = _autoChanged;
+    Pref.flightAutoOn = false;
+    if (wasOn) switched();
+  }
+
+  /// The mode went on or off, by the viewer's switch or [byItself]: what
+  /// follows it is put right, and it is said. The videos from the next one
+  /// on play by it.
+  static void switched({bool byItself = false, String? why}) {
+    final nowOn = on;
+    // Before the record stops with the mode, after it starts with it.
+    if (!nowOn) FlightLog.event('off', {if (byItself) 'auto': 1});
+    // By itself, what is known of the link stays: it is this link's.
+    if (!byItself) reset();
+    FlightExit.reset();
+    FlightExit.refresh();
+    Request.applyFlightMode();
+    FlightLog.sync();
+    if (nowOn) FlightLog.event('on', {if (byItself) 'auto': 1, 'why': ?why});
+    if (nowOn && byItself) whilePlaying?.call();
+    final String said;
+    if (byItself) {
+      said = nowOn ? '网络不稳，弱网模式已自动打开' : '网络恢复，弱网模式已自动关闭';
+    } else if (nowOn && !setByHand) {
+      // Switched off by hand while it has itself on.
+      said = '网络不稳，弱网模式仍自动开着';
+    } else {
+      said = nowOn ? '弱网模式已开，从下一个视频起生效' : '弱网模式已关，从下一个视频起恢复原来的画质';
+    }
+    SmartDialog.showToast(said);
+  }
 
   /// The sound a video starts on.
   static int get audioQa => AudioQuality.k64.code;
 
   /// How long playback may have waited on the download, a quarter of the
-  /// time it then played taken off again, before the picture is given up.
-  /// A start takes 6 to 10 s on such a link when it carries the picture.
+  /// time it then played taken off again, before the viewer is asked
+  /// whether to go on with the sound alone. A start takes 6 to 10 s on
+  /// such a link when it carries the picture.
   static const pictureWait = 20;
 
-  static const soundOnlyFor = Duration(minutes: 10);
-
-  /// After the viewer asked for the picture, it is not given up again
-  /// this long.
+  /// After the viewer was asked and went on waiting, or asked for the
+  /// picture, they are not asked again this long.
   static const _pictureKeptFor = Duration(minutes: 3);
 
-  static DateTime? _soundOnlyUntil;
   static DateTime? _pictureKeptUntil;
 
-  /// The playback speed the picture was given up at. Played at three times
-  /// its speed a video needs three times its bitrate of the link: a
-  /// flight's record had more than half of the watching at two and three
-  /// times, and every picture given up was given up there or on two
-  /// connections. What the link does not carry at 3x says nothing of 1x.
-  static double _gaveUpSpeed = 1;
-
-  /// Whether the sound alone plays because the picture was given up
-  /// ([giveUpPicture]), not because the viewer chose it: undone when that
-  /// has run out.
+  /// Whether the sound alone plays because the viewer said so when asked
+  /// ([soundOnlyChosen]), not by 听视频 in the player's menu: the picture
+  /// is back with the next video.
   static bool byFallback = false;
 
-  /// The picture was given up lately: a video opens with its sound alone.
-  static bool get soundOnly {
-    final until = _soundOnlyUntil;
-    return on && until != null && DateTime.now().isBefore(until);
-  }
-
-  /// The same for a video that is to play at [speed]: not if the picture
-  /// was given up at a faster one ([_gaveUpSpeed]), which this one may
-  /// well be carried at.
-  static bool soundOnlyAt(double speed) =>
-      soundOnly && speed >= _gaveUpSpeed - 0.01;
-
-  /// Whether a picture that keeps playback waiting may be given up now.
-  static bool get mayGiveUpPicture {
+  /// Whether the viewer may be asked about a picture that keeps playback
+  /// waiting.
+  static bool get mayAsk {
     final kept = _pictureKeptUntil;
     return on && (kept == null || DateTime.now().isAfter(kept));
   }
 
-  /// [speed]: the playback speed it kept playback waiting at.
-  static void giveUpPicture([double speed = 1]) {
-    _soundOnlyUntil = DateTime.now().add(soundOnlyFor);
-    _gaveUpSpeed = speed < 1 ? 1 : speed;
-    byFallback = true;
-    // Nor a quality above the lowest when the picture is back.
-    _link.failed();
-  }
+  /// Asked, the viewer went on waiting for the picture.
+  static void pictureKept() =>
+      _pictureKeptUntil = DateTime.now().add(_pictureKeptFor);
+
+  /// Asked, the viewer took the sound alone, for the video playing.
+  static void soundOnlyChosen() => byFallback = true;
 
   // -------------------------------------------------------------------
-  // One quality above the lowest, where the link carries it.
+  // The quality, by what the link carries.
 
   /// What the link has done lately (see RipperLinkSpeed, which says how it
-  /// is told): never kept across a restart, and of this mode alone.
-  static final _link = RipperLinkSpeed();
+  /// is told): never kept across a restart, and of this mode alone. Twice
+  /// a stream's bitrate, where it was three times and one step at most: a
+  /// quality that does not play is lowered as it plays now, which costs a
+  /// spinner, not the picture.
+  static final _link = RipperLinkSpeed(
+    headroom: 2,
+    rest: const Duration(minutes: 3),
+  );
 
-  /// A speed the proxy measured on the video playing.
-  static void noteSpeed(int kbps) => _link.note(kbps);
+  /// A speed the proxy measured on the video playing; [sustained]: while
+  /// the player waited on the download, which is what the link does now
+  /// ([lowerFrom]).
+  static void noteSpeed(int kbps, {bool sustained = false}) {
+    _link.note(kbps);
+    if (sustained) _waitedAt = (kbps: kbps, at: DateTime.now());
+  }
+
+  static ({int kbps, DateTime at})? _waitedAt;
 
   /// The link's speed as known now, in kbit/s; null if it is not.
   static int? get linkKbps => _link.median();
 
-  /// Whether a video may start on a stream of [bitsPerSecond] (picture and
-  /// sound) that is not its lowest, played at [speed]: the setting is on,
-  /// the picture has not been given up, and the last ten minutes' speeds
-  /// have a median of three times what it then takes of the link (its
-  /// bitrate times the speed; no less than the bitrate for a slower one,
-  /// which the viewer may turn up again).
-  static bool carries(int bitsPerSecond, {double speed = 1}) =>
-      on &&
-      Pref.flightRaiseQuality &&
-      !soundOnly &&
-      _link.carries((bitsPerSecond * (speed < 1 ? 1 : speed)).round());
+  /// Whether the quality follows the link (the setting): the lowest
+  /// otherwise, and whatever the viewer picks.
+  static bool get followsLink => on && Pref.flightRaiseQuality;
 
-  /// Seconds a video raised a step may have kept playback waiting (the
-  /// link there all the while) before it is opened again on its lowest
-  /// quality: half of [pictureWait], which then decides on the picture.
-  static const raisedWait = 10;
+  /// The quality to play of [offered] (the stream of the quality set
+  /// first, then those below it, best first, each with its picture's and
+  /// sound's bitrate together), at the playback speed [rate]: the best the
+  /// last ten minutes' speeds carry twice over, by their median; the
+  /// lowest while there are too few of them.
+  static int pick(
+    List<({int quality, int bandwidth})> offered, {
+    double rate = 1,
+  }) => followsLink ? _link.pick(offered, rate: rate) : offered.last.quality;
 
-  /// The raised quality did not play: none is raised for ten minutes.
-  static void raiseFailed() => _link.failed();
+  /// The quality to go down to from [current], which kept playback
+  /// waiting; null if there is none below it.
+  static int? lowerFrom(
+    List<({int quality, int bandwidth})> offered,
+    int current, {
+    double rate = 1,
+  }) {
+    final waited = _waitedAt;
+    return _link.lowerFrom(
+      offered,
+      current,
+      kbps:
+          waited != null &&
+              DateTime.now().difference(waited.at) <
+                  const Duration(seconds: 30)
+          ? waited.kbps
+          : null,
+      rate: rate,
+    );
+  }
+
+  /// Seconds a quality above the lowest may have kept playback waiting
+  /// (the link there all the while) before it is lowered: half of
+  /// [pictureWait], which is for the lowest.
+  static const lowerWait = 10;
+
+  /// A quality did not play and was lowered: what was measured before is
+  /// forgotten, and none is raised to for a few minutes.
+  static void lowered() => _link.failed();
+
+  /// No sooner after a change of quality is the video playing raised: a
+  /// change drops what the player had downloaded ahead, minutes of it.
+  static const raiseGap = Duration(minutes: 3);
+
+  /// The viewer picked a quality by hand: the videos after it start on the
+  /// quality set, which that pick is, whatever the link has done, for
+  /// [_handFor]. Lowered as they play all the same, if they do not.
+  static void handPicked() => _handUntil = DateTime.now().add(_handFor);
+
+  static const _handFor = Duration(minutes: 30);
+  static DateTime? _handUntil;
+
+  static bool get handHolds {
+    final until = _handUntil;
+    return on && until != null && DateTime.now().isBefore(until);
+  }
 
   // -------------------------------------------------------------------
   // The proxy's timings and connections, and the download ahead, by what
@@ -143,23 +272,40 @@ abstract final class FlightMode {
   static RipperLinkTuner? get tuner =>
       on && Pref.flightAutoTune ? _tuner : null;
 
-  /// How far ahead the player downloads, in seconds.
-  static int get bufferSeconds =>
-      tuner?.bufferSeconds ?? RipperLinkTuner.leastBufferSeconds;
+  /// How far ahead the player downloads, in seconds: ten minutes at least
+  /// where the viewer set the mode (a flight's link is gone for minutes),
+  /// [autoBufferSeconds] where it switched itself on; more after a longer
+  /// outage (RipperLinkTuner.bufferSecondsFrom).
+  static int get bufferSeconds {
+    final least = setByHand
+        ? RipperLinkTuner.leastBufferSeconds
+        : autoBufferSeconds;
+    return tuner?.bufferSecondsFrom(least) ?? least;
+  }
+
+  /// On by itself it is most often a phone's own data on a train: the
+  /// link is gone for 1 to 10 s at a failed handover, every 43 to 83 s at
+  /// 350 and 300 km/h (Wang et al., MobiCom 2019; Ni et al., NSDI 2023),
+  /// and what is downloaded ahead of a video then left is paid for. Five
+  /// minutes; a tunnel that took longer makes it more.
+  static const autoBufferSeconds = 300;
+
+  /// What a video playing is to have downloaded ahead before its quality
+  /// is raised: the raise throws it away.
+  static const raiseBuffer = Duration(seconds: 20);
 
   /// The viewer turned 听视频 on or off: theirs from here on.
   static void viewerChose({required bool soundOnly}) {
     byFallback = false;
-    _soundOnlyUntil = null;
     _pictureKeptUntil = soundOnly ? null : DateTime.now().add(_pictureKeptFor);
   }
 
   /// The mode was switched on or off: nothing of the last flight is kept.
   static void reset() {
     byFallback = false;
-    _soundOnlyUntil = null;
     _pictureKeptUntil = null;
-    _gaveUpSpeed = 1;
+    _handUntil = null;
+    _waitedAt = null;
     _link.clear();
     _tuner = _newTuner();
   }

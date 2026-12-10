@@ -565,7 +565,7 @@ void main() {
     expect(proxy.takeStats().requests, 0);
   });
 
-  // For the app's 机上模式, which keeps connections to them open between
+  // For the app's 弱网模式, which keeps connections to them open between
   // videos.
   test('says which nodes its bytes came from', () async {
     expect(proxy.hostsUsed, isEmpty);

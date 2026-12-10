@@ -11,8 +11,9 @@ abstract final class SettingBoxKey {
   static const threadRipperStartQuality = 'threadRipperStartQuality';
   static const threadRipperLiveQuality = 'threadRipperLiveQuality';
   static const threadRipperSeamlessQuality = 'threadRipperSeamlessQuality';
-  // 机上模式 (FlightMode).
+  // 弱网模式 (FlightMode).
   static const flightMode = 'flightMode';
+  static const flightAuto = 'flightAuto';
   static const flightRaiseQuality = 'flightRaiseQuality';
   static const flightMeasure = 'flightMeasure';
   static const flightAutoTune = 'flightAutoTune';

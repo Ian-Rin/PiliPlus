@@ -1,4 +1,4 @@
-// The record the app keeps of a flight (its 机上模式's 测量记录), read back
+// The record the app keeps of a flight (its 弱网模式's 测量记录), read back
 // into a page of numbers: what the link did, and what playback made of it.
 //
 // The mode's figures (how long a start may take, when a picture is given
@@ -350,7 +350,7 @@ class _Summary {
     final out = <String>[];
     final span = (_to ?? 0) - (_from ?? 0);
     out.add(
-      '机上测量汇总：$_lines 行，跨 ${_span(span)}'
+      '弱网测量汇总：$_lines 行，跨 ${_span(span)}'
       '${_days.isEmpty ? '' : '，${_days.first}'}',
     );
 
@@ -486,8 +486,8 @@ class _Summary {
         'exit': '出口变化',
         'bg': '切到后台',
         'fg': '回到前台',
-        'on': '开机上模式',
-        'off': '关机上模式',
+        'on': '开弱网模式',
+        'off': '关弱网模式',
       };
       out.add(
         '事件：${[

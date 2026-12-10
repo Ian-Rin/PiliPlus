@@ -30,6 +30,7 @@ import 'package:PiliPlus/plugin/pl_player/models/video_fit_type.dart';
 import 'package:PiliPlus/plugin/pl_player/models/ripper_region.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/danmaku_options.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/fullscreen.dart';
+import 'package:PiliPlus/plugin/pl_player/widgets/flight_ask.dart';
 import 'package:PiliPlus/services/service_locator.dart';
 import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/android/android_helper.dart';
@@ -571,7 +572,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   late final horizontalSeasonPanel = Pref.horizontalSeasonPanel;
   late final preInitPlayer = Pref.preInitPlayer;
-  // Read each time: 机上模式 turns it off while it is on.
+  // Read each time: 弱网模式 turns it off while it is on.
   bool get showRelatedVideo => Pref.showRelatedVideo;
   late final showVideoReply = Pref.showVideoReply;
   late final showBangumiReply = Pref.showBangumiReply;
@@ -1020,7 +1021,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     if (away > const Duration(minutes: 1)) {
       _ripperClient = BtrRangeProxy.newClient();
     }
-    // 机上模式's connections to the nodes ([keepCdn]): open again now, not
+    // 弱网模式's connections to the nodes ([keepCdn]): open again now, not
     // at the next look in up to 40 s.
     if (_keepTimer != null) _keepTick();
     // Played to the end: nothing to resume (a log showed the end reopened,
@@ -2154,9 +2155,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   /// answers at once and keeps its connection.
   static void warmCdn() {
     final flight = FlightMode.on;
-    // 机上模式 plays through the proxy whatever is set.
+    // 弱网模式 plays through the proxy whatever is set.
     if (!Pref.threadRipperEnabled && !flight) return;
-    // 机上模式: where the link comes out, for the nodes below and for the
+    // 弱网模式: where the link comes out, for the nodes below and for the
     // proxy's ([_newRipperProxy]).
     FlightExit.refresh();
     final inMainland = FlightExit.mainland == true;
@@ -2214,7 +2215,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   }
 
   // ---------------------------------------------------------------------
-  // 机上模式: connections to the nodes kept open between videos.
+  // 弱网模式: connections to the nodes kept open between videos.
   //
   // A flight's record had a start take 7.8 s at the median, and its logs
   // show where: the heads of the two tracks came 3.8 to 5.4 s after the
@@ -2242,12 +2243,12 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   static List<String> _keepDefault = const [];
   static List<String> _keepHosts = const [];
 
-  /// The proxies made in 机上模式 that are open, or were at the last look:
+  /// The proxies made in 弱网模式 that are open, or were at the last look:
   /// where their bytes come from, and whether any are coming now.
   static final _keepProxies = <BtrRangeProxy>[];
 
   /// Starts keeping the nodes' connections open, or goes on doing so for
-  /// another [_keepFor]. Nothing outside 机上模式.
+  /// another [_keepFor]. Nothing outside 弱网模式.
   static void keepCdn() {
     if (!FlightMode.on) return;
     _keepUntil = DateTime.now().add(_keepFor);
@@ -2301,7 +2302,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     }
   }
 
-  /// 机上模式: four connections whatever is set, none added as it stalls
+  /// 弱网模式: four connections whatever is set, none added as it stalls
   /// (each is a share of the same link, and one more handshake), and the
   /// proxy's timings for a slow link ([BtrRangeProxy.slowLink]). The nodes
   /// are the mainland's while the link is known to come out there
@@ -2350,7 +2351,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   void _noteRipperSpeed(int kbps, {required bool sustained}) {
     final state = WidgetsBinding.instance.lifecycleState;
     if (state != null && state != AppLifecycleState.resumed) return;
-    // 机上模式 keeps its own account of the link (FlightMode.noteSpeed,
+    // 弱网模式 keeps its own account of the link (FlightMode.noteSpeed,
     // for the step above the lowest quality): what the airliner's link did
     // would start the videos after landing on their lowest quality, for as
     // long as a speed is kept here.
@@ -2365,7 +2366,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           'c': FlightMode.tuner?.concurrency ?? 4,
           'su': sustained,
         });
-        FlightMode.noteSpeed(kbps);
+        FlightMode.noteSpeed(kbps, sustained: sustained);
         // And for the connections ([FlightMode.tuner]): another count is
         // tried only while playback is not waiting on the download.
         if (sustained) {
@@ -2374,10 +2375,15 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
             mayExplore: _videoPlayerController?.state.buffering == false,
           );
         }
+        // And for the quality of the video playing (the page's).
+        onFlightSpeed?.call();
       }
       return;
     }
     if (sustained && DateTime.now().isBefore(_speedQuietUntil)) return;
+    // Known to 弱网模式 as well, for the video it starts with when it
+    // switches itself on.
+    FlightMode.noteSpeed(kbps, sustained: sustained);
     RipperSpeed.note(kbps, sustained: sustained);
     onRipperSpeed?.call(kbps, sustained: sustained);
   }
@@ -2458,7 +2464,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       }
       // The sound alone plays (听视频): nothing of the next picture either.
       final soundOnly = onlyPlayAudio.value && audio != null;
-      // 机上模式: more of it (see [_flightAheadSeconds]).
+      // 弱网模式: more of it (see [_flightAheadSeconds]).
       final flight = FlightMode.on;
       _nextProxy = (
         proxy: proxy,
@@ -2504,7 +2510,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   /// are downloaded ahead, a quarter more for the bitrate's peaks.
   static const _aheadSeconds = 10;
 
-  /// 机上模式: a minute and a half of the next video, and five minutes of
+  /// 弱网模式: a minute and a half of the next video, and five minutes of
   /// its sound when the sound alone plays (mpv reads the two in step, so
   /// sound further on than the picture would not play). The link is idle
   /// once this video is all downloaded ([_checkNearEnd]), and what it
@@ -2514,7 +2520,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   static const _flightAheadSeconds = 90;
   static const _flightSoundAheadSeconds = 300;
 
-  /// The next video is made ready this long before the end in 机上模式.
+  /// The next video is made ready this long before the end in 弱网模式.
   /// Under [_nextProxyFreshFor], after which it would be let go unused.
   static const _flightNearEnd = Duration(minutes: 8);
 
@@ -2588,7 +2594,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     final duration = state.duration;
     if (duration <= Duration.zero) return;
     final left = duration - position;
-    // 机上模式: earlier, and only once this video is all downloaded, when
+    // 弱网模式: earlier, and only once this video is all downloaded, when
     // the link has nothing else to do (a share of it taken before would
     // be taken from this video).
     final flight = FlightMode.on;
@@ -2757,6 +2763,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         'cache': 'no'
       else if (isLive) ...{
         ...liveBuffer,
+        if (FlightMode.on) ..._flightLiveBuffer,
         // ffmpeg reads a stream on until it knows every track's parameters,
         // for up to 5 s of it by default, and a live FLV stream (no header
         // that says them) takes most of that: logs showed ten live starts
@@ -2789,7 +2796,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       // commas of its own goes in mpv's %length% quoting (as audio-files
       // below): unquoted, only reconnect=1 reached ffmpeg, and mpv took the
       // rest for options of its own ("option not found" on every open).
-      // 机上模式: the proxy is silent for as long as the link is gone, and a
+      // 弱网模式: the proxy is silent for as long as the link is gone, and a
       // piece of a quarter megabyte takes most of a minute at 5 KiB/s. A
       // read given up after 15 s made ffmpeg ask the proxy again, which
       // starts the window over and drops what it had of it: a link slower
@@ -2807,20 +2814,15 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       },
     };
 
-    // 机上模式: the picture given up lately ([_giveUpPicture]) is not tried
-    // by the next video either, until that has run out; then it is.
-    if (!isLive && dataSource is NetworkSource) {
-      final hasSound =
-          dataSource.audioSource?.isNotEmpty == true &&
-          dataSource.audioCandidates?.isNotEmpty == true;
-      // At the speed this one plays at: a picture given up at three times
-      // its speed is tried at a slower one.
-      if (FlightMode.soundOnlyAt(_playbackSpeed.value)) {
-        if (hasSound) onlyPlayAudio.value = true;
-      } else if (FlightMode.byFallback) {
-        FlightMode.byFallback = false;
-        onlyPlayAudio.value = false;
-      }
+    // 弱网模式: the sound alone that the viewer took when asked
+    // ([_playSoundOnly]) is that video's. Another one has its picture.
+    if (!isLive &&
+        dataSource is NetworkSource &&
+        FlightMode.byFallback &&
+        cid != _flightSoundOnlyOf) {
+      FlightMode.byFallback = false;
+      _flightSoundOnlyOf = null;
+      onlyPlayAudio.value = false;
     }
 
     final generation = ++_ripperGeneration;
@@ -2906,7 +2908,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         audioSource = dataSource.audioSource;
       }
     }
-    // 机上模式's long wait is for the proxy, which has its own timeouts and
+    // 弱网模式's long wait is for the proxy, which has its own timeouts and
     // says when it gives up. Read straight from a CDN (an episode not
     // through the proxy, a proxy that did not start), a connection that
     // died without a word would be waited on as long: half a minute.
@@ -2962,7 +2964,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     _startup
       ?..label =
           '${_ripperProxy != null ? '线程撕裂者' : '直连'}'
-          '${FlightMode.on ? '，机上模式${onlyPlayAudio.value ? '（只放声音）' : ''}' : ''}'
+          '${FlightMode.on ? '，弱网模式${onlyPlayAudio.value ? '（只放声音）' : ''}' : ''}'
           '${seekTo != null && seekTo > Duration.zero ? '，从 ${seekTo.inSeconds} 秒开始${fromKeyframe ? '（它前面的关键帧）' : ''}' : ''}'
           '${audioSource?.isNotEmpty == true ? '' : '，无单独音轨'}'
           '${switch (extras['demuxer-max-bytes']) {
@@ -2985,29 +2987,154 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     // The old picture is hidden by the player from here on.
     stalePicture.value = false;
     _watchFlightPicture(player);
+    _watchLink(player);
     _recordFlight(player);
   }
 
   // ---------------------------------------------------------------------
-  // 机上模式 (FlightMode): the sound comes first.
+  // 弱网模式 (FlightMode) on and off by itself.
+
+  Timer? _linkWatch;
+
+  /// A start's first seconds of waiting, and a seek's, are every link's:
+  /// not counted. A live room's in 弱网模式 are its own doing
+  /// ([_flightLiveBuffer]).
+  static const _linkGrace = 3;
+  static const _linkGraceLive = 12;
+
+  /// What playback does is told to FlightMode.auto, a second at a time
+  /// while the app is in front: waiting on the download, or playing. In
+  /// the mode and out of it, for a video and for a live room; a file plays
+  /// from the phone and says nothing of the link.
+  void _watchLink(Player player) {
+    _linkWatch?.cancel();
+    _linkWatch = null;
+    final source = dataSource;
+    if (source is! NetworkSource) return;
+    var run = 0;
+    var played = false;
+    _linkWatch = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!identical(_videoPlayerController, player) ||
+          !identical(dataSource, source)) {
+        timer.cancel();
+        return;
+      }
+      final lifecycle = WidgetsBinding.instance.lifecycleState;
+      final state = player.state;
+      if ((lifecycle != null && lifecycle != AppLifecycleState.resumed) ||
+          !state.playing) {
+        run = 0;
+        return;
+      }
+      if (!state.buffering) {
+        run = 0;
+        played = true;
+        FlightMode.notePlayed();
+        return;
+      }
+      run++;
+      final expected =
+          !played ||
+          DateTime.now().difference(_appMovedAt) < const Duration(seconds: 5);
+      final grace = isLive && FlightMode.on ? _linkGraceLive : _linkGrace;
+      if (!expected || run > grace) FlightMode.noteWaited();
+    });
+  }
+
+  // ---------------------------------------------------------------------
+  // 弱网模式 (FlightMode), a live room.
+
+  /// A live stream comes at the speed it is made and no faster: nothing of
+  /// it can be had ahead. What can be had is a distance to its edge. The
+  /// player gathers ten seconds before it starts and again whenever it ran
+  /// dry (it started at once and played on after one, so that every gap in
+  /// the link stopped the picture), and what it holds may grow to a minute
+  /// (the setting that limits it is for a short delay, which is not what
+  /// is wanted here). A read that gets nothing for twenty seconds fails
+  /// (mpv's own patience is a minute) and the room is opened again
+  /// ([_reopenLive]).
+  static const _flightLiveBuffer = {
+    'cache': 'yes',
+    'cache-secs': '60',
+    'demuxer-hysteresis-secs': '0',
+    'cache-pause': 'yes',
+    'cache-pause-initial': 'yes',
+    'cache-pause-wait': '10',
+    'network-timeout': '20',
+  };
+
+  Timer? _liveRetry;
+  int _liveRetries = 0;
+  DateTime _liveRetriedAt = DateTime(0);
+
+  /// Seconds before a live room is opened again, try by try: four minutes
+  /// in all, as for a video ([_flightBreakOffRetries]).
+  static const _liveRetryAfter = [2, 4, 8, 15, 15, 30, 30, 30, 30, 30, 30, 30];
+
+  /// 弱网模式: a live room's stream ended or failed. mpv takes a
+  /// connection that broke off for the end of the stream, and a room so
+  /// ended stayed ended: nothing opened it again but the viewer. Opened
+  /// again here, the same address, a little later each time, until it has
+  /// played for a minute again or the tries are used up (a room that has
+  /// really ended is not asked for forever). False where this is not for:
+  /// the caller does what it did.
+  bool _reopenLive(Player player) {
+    if (!isLive || !FlightMode.on) return false;
+    // The end and the error of one break both come here.
+    if (_liveRetry?.isActive ?? false) return true;
+    FlightMode.noteBrokeOff();
+    final now = DateTime.now();
+    if (now.difference(_liveRetriedAt) > const Duration(minutes: 1)) {
+      _liveRetries = 0;
+    }
+    if (_liveRetries >= _liveRetryAfter.length) {
+      _liveRetries = 0;
+      SmartDialog.showToast('直播连不上了，点刷新再试');
+      return true;
+    }
+    final wait = _liveRetryAfter[_liveRetries++];
+    _liveRetry = Timer(Duration(seconds: wait), () {
+      if (!identical(_videoPlayerController, player) || !isLive) return;
+      _liveRetriedAt = DateTime.now();
+      refreshPlayer();
+    });
+    return true;
+  }
+
+  // ---------------------------------------------------------------------
+  // 弱网模式 (FlightMode): the sound comes first.
 
   static const _flightPauseWait = '4.0';
 
   Timer? _flightWatch;
 
   /// Seconds playback has waited on the download, a quarter of the time it
-  /// then played taken off again ([FlightMode.pictureWait]).
+  /// then played taken off again ([FlightMode.lowerWait],
+  /// [FlightMode.pictureWait]).
   double _flightWaited = 0;
 
   /// Seconds of waiting that were not added to it: the link was gone.
   int _flightGone = 0;
 
-  /// Set by the video page (VideoDetailController.flightStepDown): a video
-  /// that started a step above its lowest quality is opened again on the
-  /// lowest, at [position]. False if it was not raised.
-  bool Function(Duration position)? onFlightStepDown;
-  bool _flightDownAsked = false;
-  double? _flightCarried;
+  /// Set by the video page (VideoDetailController.flightLower): the video
+  /// playing kept playback waiting on a quality that is the page's to
+  /// choose and not its lowest, and is opened again on a lower one, at
+  /// [position]. What it went from and to, for the log; null if nothing
+  /// was done.
+  String? Function(Duration position)? onFlightLower;
+  bool _flightLowerAsked = false;
+
+  /// Set by the video page (VideoDetailController.onFlightSpeed): a speed
+  /// was noted, and the video playing may be raised to a quality the link
+  /// has come to carry.
+  void Function()? onFlightSpeed;
+
+  /// The viewer is being asked about the picture ([_askAboutPicture]).
+  bool _flightAsking = false;
+
+  /// The video that plays its sound alone because the viewer said so when
+  /// asked ([_playSoundOnly]): the next one has its picture again.
+  int? _flightSoundOnlyOf;
 
   /// Nothing of any track has come from a CDN for five seconds (or ever,
   /// for this video): on a link that is slow, bytes keep coming. Unknown
@@ -3026,19 +3153,27 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   /// mpv reads a video's two tracks in step, the one that is behind first:
   /// a picture the link does not carry keeps the sound waiting too, however
   /// little the sound needs (8 KiB/s against the picture's 30 and more).
-  /// While a video plays with its picture in 机上模式, the time playback
+  /// While a video plays with its picture in 弱网模式, the time playback
   /// spends waiting on the download is added up, every second: the wait
-  /// for its first picture, and every spinner after it. Too much of it
-  /// ([FlightMode.pictureWait]), and the picture is given up
-  /// ([_giveUpPicture]).
+  /// for its first picture, and every spinner after it. Enough of it
+  /// ([FlightMode.lowerWait]), and the page lowers the quality
+  /// ([onFlightLower]); twice as much where there is none to lower to
+  /// ([FlightMode.pictureWait]), and the viewer is asked whether to go on
+  /// with the sound alone ([_askAboutPicture]). Nothing is taken from them
+  /// unasked: the picture was, at first, and the videos of the ten minutes
+  /// after it, and that was what made the mode hard to bear.
+  /// 弱网模式 went on while a video plays (VideoDetailController.flightJoin).
+  void flightWatchNow() {
+    if (_videoPlayerController case final player?) _watchFlightPicture(player);
+  }
+
   void _watchFlightPicture(Player player) {
     _flightWatch?.cancel();
     _flightWatch = null;
-    // Opened again on its lowest quality ([onFlightStepDown]): the wait so
-    // far is the picture's still.
-    _flightWaited = _flightCarried ?? 0;
-    _flightCarried = null;
-    _flightDownAsked = false;
+    // Of the video before, or of this one before it was opened again.
+    FlightAsk.dismiss();
+    _flightWaited = 0;
+    _flightLowerAsked = false;
     _flightGone = 0;
     final source = dataSource;
     if (!FlightMode.on ||
@@ -3054,11 +3189,14 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           !FlightMode.on ||
           onlyPlayAudio.value) {
         timer.cancel();
+        FlightAsk.dismiss();
         return;
       }
       // Away, nothing is waited for (and nothing downloads, on iOS).
       final state = WidgetsBinding.instance.lifecycleState;
       if (state != null && state != AppLifecycleState.resumed) return;
+      // The viewer's to answer first.
+      if (_flightAsking) return;
       final waiting = player.state.playing && player.state.buffering;
       // Waiting with nothing arriving at all: the link is gone, and the
       // sound would not come through it either. Not held against the
@@ -3070,75 +3208,91 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       _flightWaited = waiting
           ? _flightWaited + 1
           : max(0.0, _flightWaited - 0.25);
-      // A video that was raised a step is first put back on its lowest
-      // quality, at half the wait: once, and what it has waited so far
-      // counts on for the picture.
-      if (_flightWaited >= FlightMode.raisedWait && !_flightDownAsked) {
-        _flightDownAsked = true;
-        if (onFlightStepDown?.call(_lastGoodPosition) ?? false) {
+      // First a lower quality, where the video is on one above its lowest
+      // that the viewer did not pick: opened again there, and watched from
+      // nothing.
+      if (_flightWaited >= FlightMode.lowerWait && !_flightLowerAsked) {
+        _flightLowerAsked = true;
+        final lowered = onFlightLower?.call(_lastGoodPosition);
+        if (lowered != null) {
           timer.cancel();
-          _flightCarried = _flightWaited;
-          FlightMode.raiseFailed();
           FlightLog.event('down', {
             'wait': _flightWaited.round(),
             'x': _playbackSpeed.value,
           });
           Utils.reportError(
-            '[机上模式] 升的一档带不动，退回最低画质：等了 '
+            '[弱网模式] 画质带不动，降低：$lowered，等了 '
             '${_flightWaited.toStringAsFixed(0)} 秒，'
             '位置 ${_seconds(_lastGoodPosition)}，'
             '已缓冲到 ${_seconds(player.state.buffer)}',
           );
-          SmartDialog.showToast(
-            '网速带不动这一档，退回最低画质',
-            displayTime: const Duration(seconds: 3),
-          );
           return;
         }
       }
-      if (_flightWaited >= FlightMode.pictureWait &&
-          FlightMode.mayGiveUpPicture) {
-        timer.cancel();
-        _giveUpPicture(player);
+      if (_flightWaited >= FlightMode.pictureWait && FlightMode.mayAsk) {
+        _askAboutPicture(player, source);
       }
     });
   }
 
-  /// The video is opened again with its sound alone, where it was: the
-  /// sound's track only, so that nothing of the picture is read or fetched
-  /// (turning the picture's track off would leave mpv in the read it is
-  /// waiting in). Said to the viewer, who has the picture back with 听视频
-  /// in the player's menu; the next video tries it again once
-  /// [FlightMode.soundOnlyFor] has passed.
-  void _giveUpPicture(Player player) {
+  /// The picture keeps playback waiting and there is no quality left to
+  /// lower to: the viewer is asked (FlightAsk), and the video goes on as it
+  /// is unless they take the sound alone. Not asked again for a while
+  /// after they went on waiting (FlightMode.pictureKept).
+  void _askAboutPicture(Player player, DataSource source) {
+    _flightAsking = true;
+    final speed = _playbackSpeed.value;
+    final waited = _flightWaited.round();
+    FlightLog.event('ask', {'wait': waited, 'gone': _flightGone, 'x': speed});
+    FlightAsk.show(
+      // Faster than it is made: it may be the speed the link does not
+      // carry, not the picture, and the viewer is the one who can tell
+      // which they would rather have.
+      text: speed > 1.01 ? '网速带不动 $speed 倍速的画面' : '网速带不动画面',
+      onClosed: (soundOnly) {
+        _flightAsking = false;
+        _flightWaited = 0;
+        // Another video by now, or this one opened again.
+        if (!identical(_videoPlayerController, player) ||
+            !identical(dataSource, source)) {
+          return;
+        }
+        if (soundOnly) {
+          _playSoundOnly(player, waited);
+        } else {
+          FlightMode.pictureKept();
+        }
+      },
+    );
+  }
+
+  /// The video is opened again with its sound alone, where it was, as the
+  /// viewer said when asked: the sound's track only, so that nothing of
+  /// the picture is read or fetched (turning the picture's track off would
+  /// leave mpv in the read it is waiting in). This video and no other: the
+  /// next one has its picture, and this one has it back with 听视频 in the
+  /// player's menu.
+  void _playSoundOnly(Player player, int waited) {
     final position = _lastGoodPosition;
     final speed = _playbackSpeed.value;
     Utils.reportError(
-      '[机上模式] 画面带不动，改为只放声音：等了 ${_flightWaited.toStringAsFixed(0)} 秒'
+      '[弱网模式] 画面带不动，观众选了只放声音：等了 $waited 秒'
       '${_flightGone == 0 ? '' : '（另有 $_flightGone 秒断网，不算）'}，'
       '位置 ${_seconds(position)}，已缓冲到 ${_seconds(player.state.buffer)}，'
       '${_ripperProxy == null ? '直连' : '线程撕裂者 ${_ripperProxy!.concurrency} 线程'}，'
       '$speed 倍速',
     );
-    FlightMode.giveUpPicture(speed);
+    FlightMode.soundOnlyChosen();
+    _flightSoundOnlyOf = cid;
     FlightLog.event('giveup', {
-      'wait': _flightWaited.round(),
+      'wait': waited,
       'gone': _flightGone,
       'x': speed,
     });
     onlyPlayAudio.value = true;
-    // Faster than it is made: it may be the speed the link does not carry,
-    // not the picture, and the viewer is the one who can tell which they
-    // would rather have.
     SmartDialog.showToast(
-      speed > 1.01
-          ? '网速带不动 $speed 倍速的画面，先只放声音\n'
-                '（降低倍速后，在播放器菜单里关掉「听视频」就有画面；'
-                '${FlightMode.soundOnlyFor.inMinutes} 分钟内同样倍速的视频也只放声音）'
-          : '网速带不动画面，先只放声音\n'
-                '（${FlightMode.soundOnlyFor.inMinutes} 分钟后的视频再试画面；'
-                '想现在要画面，在播放器菜单里关掉「听视频」）',
-      displayTime: const Duration(seconds: 5),
+      '这个视频只放声音，在播放器菜单里关掉「听视频」恢复画面',
+      displayTime: const Duration(seconds: 3),
     );
     if (onReopenHere case final reopen?) {
       reopen(position);
@@ -3150,7 +3304,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   }
 
   // ---------------------------------------------------------------------
-  // 机上模式's record (FlightLog): what this video's playback and its proxy
+  // 弱网模式's record (FlightLog): what this video's playback and its proxy
   // did, for the mode's figures to be set by after the flight. Looks only;
   // nothing here changes what plays.
 
@@ -3637,7 +3791,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     Duration(seconds: 5),
   ];
 
-  // 机上模式: a link that is gone comes back in seconds to minutes, and a
+  // 弱网模式: a link that is gone comes back in seconds to minutes, and a
   // video left alone after ten seconds stayed dead until it was opened
   // again by hand. Some four minutes of tries at one place.
   static const _flightBreakOffRetries = [
@@ -3824,11 +3978,12 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   /// [_breakOffRetries]); once those are used up it is left alone, so that a
   /// damaged file cannot loop. Returns whether it reopens.
   bool _recoverStream(Duration position) {
+    FlightMode.noteBrokeOff();
     final now = DateTime.now();
     final flight = FlightMode.on;
     final retries = flight ? _flightBreakOffRetries : _breakOffRetries;
     final again = switch (_lastBreakOff) {
-      // 机上模式's tries are up to half a minute apart, and each takes its
+      // 弱网模式's tries are up to half a minute apart, and each takes its
       // own time to fail.
       final last? =>
         now.difference(last.at) < Duration(minutes: flight ? 3 : 1) &&
@@ -4008,6 +4163,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           );
         }
         if (completed && _resumeIfStreamBrokeOff(player)) return;
+        if (completed && _reopenLive(player)) return;
         if (completed) {
           playerStatus = .completed;
           _startWakeLockTimer();
@@ -4142,7 +4298,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           if (event.startsWith('tcp: ffurl_read returned ') ||
               event.startsWith("Failed to open https://") ||
               event.startsWith("Can not open external file https://")) {
-            Timer(const Duration(milliseconds: 3000), refreshPlayer);
+            if (!_reopenLive(player)) {
+              Timer(const Duration(milliseconds: 3000), refreshPlayer);
+            }
           }
           return;
         }
@@ -4307,7 +4465,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         source is NetworkSource ? source.bitrate : null,
         FlightMode.bufferSeconds,
       ),
-      // 机上模式's is longer than any of these (see [_createVideoController]).
+      // 弱网模式's is longer than any of these (see [_createVideoController]).
       'cache-pause-wait': FlightMode.on
           ? _flightPauseWait
           : (speed > 1 ? (2 * speed).clamp(1.0, 6.0) : 1.0).toStringAsFixed(1),
@@ -5020,7 +5178,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     switch (type) {
       case .playing:
         if (progress - _heartDuration >= 5) {
-          // 机上模式: five seconds of the video are under two at three
+          // 弱网模式: five seconds of the video are under two at three
           // times its speed, and every report is a request over the
           // satellite; one that fails was tried six times, while the next
           // was already due. There: one in fifteen seconds, tried once,
@@ -5124,7 +5282,13 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     _flightSampler?.cancel();
     _flightSampler = null;
     onReopenHere = null;
-    onFlightStepDown = null;
+    onFlightLower = null;
+    onFlightSpeed = null;
+    FlightAsk.dismiss();
+    _liveRetry?.cancel();
+    _liveRetry = null;
+    _linkWatch?.cancel();
+    _linkWatch = null;
     dmState.clear();
     if (showSeekPreview) {
       _clearPreview();
@@ -5238,8 +5402,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   }
 
   Future<void> getVideoShot() async {
-    // Not in 机上模式: sheets of pictures, of the link the video needs.
-    if (FlightMode.on) return;
+    // Not in 弱网模式 as the viewer set it: sheets of pictures, of the
+    // link the video needs.
+    if (FlightMode.setByHand) return;
     videoShot = await VideoHttp.videoshot(bvid: bvid, cid: cid!);
   }
 

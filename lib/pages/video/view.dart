@@ -60,6 +60,7 @@ import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/android/bindings.g.dart';
 import 'package:PiliPlus/utils/extension/scroll_controller_ext.dart';
 import 'package:PiliPlus/utils/extension/theme_ext.dart';
+import 'package:PiliPlus/utils/flight_mode.dart';
 import 'package:PiliPlus/utils/image_utils.dart';
 import 'package:PiliPlus/utils/max_screen_size.dart';
 import 'package:PiliPlus/utils/mobile_observer.dart';
@@ -212,12 +213,14 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
       ..onRipperSpeed = videoDetailController.onRipperSpeed
       ..onNearEnd = _onNearEnd
       ..onReopenHere = _onReopenHere
-      ..onFlightStepDown = videoDetailController.flightStepDown;
+      ..onFlightLower = videoDetailController.flightLower
+      ..onFlightSpeed = videoDetailController.onFlightSpeed;
+    FlightMode.whilePlaying = videoDetailController.flightJoin;
   }
 
-  /// The video opened again where it was, on the addresses it has (机上
-  /// 模式 giving up the picture: no request for new ones, of a link that
-  /// just showed it carries little).
+  /// The video opened again where it was, on the addresses it has (弱网模式,
+  /// the viewer taking its sound alone: no request for new ones, of a link
+  /// that just showed it carries little).
   Future<void>? _onReopenHere(Duration position) {
     if (videoDetailController.isFileSource) return null;
     videoDetailController.playedTime = position;
@@ -375,8 +378,14 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
     }
     if (player.onNearEnd == _onNearEnd) player.onNearEnd = null;
     if (player.onReopenHere == _onReopenHere) player.onReopenHere = null;
-    if (player.onFlightStepDown == videoDetailController.flightStepDown) {
-      player.onFlightStepDown = null;
+    if (player.onFlightLower == videoDetailController.flightLower) {
+      player.onFlightLower = null;
+    }
+    if (player.onFlightSpeed == videoDetailController.onFlightSpeed) {
+      player.onFlightSpeed = null;
+    }
+    if (FlightMode.whilePlaying == videoDetailController.flightJoin) {
+      FlightMode.whilePlaying = null;
     }
     if (player.onRipperSpeed == videoDetailController.onRipperSpeed) {
       player.onRipperSpeed = null;

@@ -12,7 +12,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:thread_ripper/flight_record.dart';
 
-/// 机上模式's 测量记录: what the link and playback did on a flight, written
+/// 弱网模式's 测量记录: what the link and playback did on a flight, written
 /// to a file of its own, to set the mode's figures by afterwards (they
 /// were set from two passengers' reports; docs/thread-ripper.md).
 ///
@@ -26,7 +26,7 @@ import 'package:thread_ripper/flight_record.dart';
 /// - The network test's results (FlightProbe).
 ///
 /// Nothing of it leaves the phone unless the viewer sends it (设置 →
-/// 播放器设置 → 机上测量). No address of a video, no account: qualities,
+/// 播放器设置 → 弱网测量). No address of a video, no account: qualities,
 /// times and counts.
 ///
 /// It must never be in playback's way: nothing here throws, and the file
@@ -178,7 +178,7 @@ abstract final class FlightLog {
   static bool _beating = false;
 
   /// Starts or stops the heartbeat by the settings as they are now: at the
-  /// app's start, and when 机上模式 or the record is switched.
+  /// app's start, and when 弱网模式 or the record is switched.
   static void sync() {
     if (recording) {
       _beat ??= Timer.periodic(_beatEvery, (_) => _heartbeat());

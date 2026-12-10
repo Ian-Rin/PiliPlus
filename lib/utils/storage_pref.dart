@@ -288,25 +288,38 @@ abstract final class Pref {
     return CDNService.backupUrl;
   }
 
-  /// 机上模式 (see FlightMode, which says what it changes).
-  static bool get flightMode =>
+  /// 弱网模式 is on (see FlightMode, which says what it changes): set by
+  /// the viewer, or switched on by itself.
+  static bool get flightMode => flightModeSet || (flightAutoOn && flightAuto);
+
+  /// On as the viewer set it, for as long as it is set.
+  static bool get flightModeSet =>
       _setting.get(SettingBoxKey.flightMode, defaultValue: false);
 
-  /// 机上模式: a video starts a quality above its lowest where the link
-  /// has lately carried three times that (FlightMode.carries).
+  /// It switches itself on where the link is weak, and off again
+  /// (FlightMode.auto).
+  static bool get flightAuto =>
+      _setting.get(SettingBoxKey.flightAuto, defaultValue: true);
+
+  /// Whether it has switched itself on: FlightMode's to set, and never
+  /// kept across a restart.
+  static bool flightAutoOn = false;
+
+  /// 弱网模式: a video's quality follows what the link has lately carried
+  /// (FlightMode.pick); its lowest otherwise.
   static bool get flightRaiseQuality =>
       _setting.get(SettingBoxKey.flightRaiseQuality, defaultValue: true);
 
-  /// 机上模式: its timings, connections and download ahead follow what the
+  /// 弱网模式: its timings, connections and download ahead follow what the
   /// link does (FlightMode.tuner).
   static bool get flightAutoTune =>
       _setting.get(SettingBoxKey.flightAutoTune, defaultValue: true);
 
-  /// 机上模式: what the link and playback do is written down (FlightLog).
+  /// 弱网模式: what the link and playback do is written down (FlightLog).
   static bool get flightMeasure =>
       _setting.get(SettingBoxKey.flightMeasure, defaultValue: true);
 
-  // 机上模式 plays through the proxy whatever this is set to: what waits
+  // 弱网模式 plays through the proxy whatever this is set to: what waits
   // out a link that comes and goes is the proxy's.
   static bool get threadRipperEnabled =>
       flightMode ||
@@ -478,10 +491,12 @@ abstract final class Pref {
   static bool get showViewPoints =>
       _setting.get(SettingBoxKey.showViewPoints, defaultValue: true);
 
-  // Not in 机上模式: the list and its covers (some forty pictures) are
-  // asked for as the video starts, of the link the video needs.
+  // Not in 弱网模式 where the viewer set it: the list and its covers (some
+  // forty pictures) are asked for as the video starts, of the link the
+  // video needs. Left as it is where the mode switched itself on: a page
+  // that loses a part without a word is not what a train ride is for.
   static bool get showRelatedVideo =>
-      !flightMode &&
+      !flightModeSet &&
       _setting.get(SettingBoxKey.showRelatedVideo, defaultValue: true);
 
   static bool get showVideoReply =>
@@ -950,7 +965,7 @@ abstract final class Pref {
   static const _maxAutoBuffer = 48 * 0x100000;
   static const _maxAutoBackBuffer = 96 * 0x100000;
 
-  /// 机上模式's cache ahead (see [initBuffer]).
+  /// 弱网模式's cache ahead (see [initBuffer]).
   static const _flightBufferSec = 600;
   static const _maxFlightBuffer = 96 * 0x100000;
   static const _maxFlightBackBuffer = 48 * 0x100000;
@@ -974,7 +989,7 @@ abstract final class Pref {
   /// more for its peaks, up to 48 MB; behind the playhead [_backSec] of it,
   /// up to 96 MB, for seeks back. [bufferSize] stays the least.
   ///
-  /// [flightAheadSec]: 机上模式's seconds ahead where they follow the link
+  /// [flightAheadSec]: 弱网模式's seconds ahead where they follow the link
   /// (FlightMode.bufferSeconds): ten minutes without.
   static Map<String, String> initBuffer([
     double playbackSpeed = 1.0,
@@ -992,7 +1007,7 @@ abstract final class Pref {
       behind = max(least, min(back, _maxAutoBackBuffer));
     }
     if (flightMode) {
-      // 机上模式: the link is gone for minutes at a time, and what plays
+      // 弱网模式: the link is gone for minutes at a time, and what plays
       // through that is what was downloaded before. Ten minutes ahead (a
       // quarter of a megabyte a minute of sound, two of the lowest
       // picture), filled again once half a minute of it has played.

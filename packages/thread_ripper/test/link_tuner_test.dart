@@ -214,6 +214,18 @@ void main() {
       expect(tuner.bufferSeconds, 1200);
     });
 
+    test('from five minutes, where that is the least', () {
+      expect(tuner.bufferSecondsFrom(300), 300);
+      tuner.noteOutage(const Duration(seconds: 60));
+      // 240 s wanted: the five minutes cover it.
+      expect(tuner.bufferSecondsFrom(300), 300);
+      tuner.noteOutage(const Duration(seconds: 150));
+      expect(tuner.bufferSecondsFrom(300), 420);
+      expect(tuner.bufferSeconds, 600);
+      tuner.noteOutage(const Duration(minutes: 12));
+      expect(tuner.bufferSecondsFrom(300), 1200);
+    });
+
     test('an hour without one, and it is ten minutes again', () {
       tuner.noteOutage(const Duration(minutes: 6));
       expect(tuner.bufferSeconds, 840);

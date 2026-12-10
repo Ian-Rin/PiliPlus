@@ -5,7 +5,7 @@ import 'package:PiliPlus/http/browser_ua.dart';
 import 'package:PiliPlus/utils/flight_log.dart';
 import 'package:PiliPlus/utils/flight_mode.dart';
 
-/// 机上模式: where the link comes out, which is where Bilibili's nodes see
+/// 弱网模式: where the link comes out, which is where Bilibili's nodes see
 /// the viewer, wherever the aircraft is.
 ///
 /// The nodes a video is fetched from are set once, for where the viewer
@@ -38,7 +38,7 @@ abstract final class FlightExit {
   static DateTime _askedAt = DateTime(0);
   static bool _asking = false;
 
-  /// Whether the link comes out in mainland China; null if 机上模式 is off
+  /// Whether the link comes out in mainland China; null if 弱网模式 is off
   /// or it is not known.
   static bool? get mainland {
     if (!FlightMode.on) return null;
@@ -93,7 +93,7 @@ abstract final class FlightExit {
     }();
   }
 
-  /// 机上模式 was switched: nothing of the last flight is kept.
+  /// 弱网模式 was switched: nothing of the last flight is kept.
   static void reset() {
     _code = null;
     _knownAt = null;

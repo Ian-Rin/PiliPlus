@@ -9,7 +9,7 @@ import 'package:PiliPlus/utils/flight_exit.dart';
 import 'package:PiliPlus/utils/flight_log.dart';
 import 'package:thread_ripper/flight_record.dart';
 
-/// 机上模式's network test (设置 → 播放器设置 → 机上测量 → 测一下网络): half a
+/// 弱网模式's network test (设置 → 播放器设置 → 弱网测量 → 测一下网络): half a
 /// minute of small measurements of the link, for what watching a video
 /// does not show.
 ///
@@ -24,7 +24,7 @@ import 'package:thread_ripper/flight_record.dart';
 ///   where Bilibili takes the viewer to be, and whose nodes it hands out.
 /// - What one connection downloads, and what four do together, from the
 ///   node the last video came from: whether more connections bring more on
-///   a link shaped for each passenger (机上模式 uses four).
+///   a link shaped for each passenger (弱网模式 uses four).
 ///
 /// It costs some 3.5 MB at most. Its results go to the record (FlightLog)
 /// as one `probe` line, and to the page as text.
@@ -142,11 +142,11 @@ abstract final class FlightProbe {
         fields['zone'] = zone;
         tell('出口位置：$zone');
       }
-      // The same answer says which nodes 机上模式 uses (FlightExit).
+      // The same answer says which nodes 弱网模式 uses (FlightExit).
       if (first != null) FlightExit.note(first.$2);
       switch (FlightExit.mainland) {
         case true:
-          tell('→ 出口在大陆：机上模式用大陆节点，不管设置的地区是什么');
+          tell('→ 出口在大陆：弱网模式用大陆节点，不管设置的地区是什么');
         case false:
           tell('→ 出口不在大陆：节点按设置的地区选');
         case null:

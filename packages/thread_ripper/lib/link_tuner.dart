@@ -276,11 +276,16 @@ class RipperLinkTuner {
 
   /// How far ahead the player is to download: twice the last hour's
   /// longest outage and two minutes, to the minute, within ten to twenty.
-  int get bufferSeconds {
+  int get bufferSeconds => bufferSecondsFrom(leastBufferSeconds);
+
+  /// The same from another [least]: a link of outages of seconds, and of
+  /// megabytes that are paid for, has less ahead until a longer outage
+  /// was seen.
+  int bufferSecondsFrom(int least) {
     final longest = longestOutageSeconds;
-    if (longest == 0) return leastBufferSeconds;
+    if (longest == 0) return least;
     final want = ((2 * longest + 120) / 60).ceil() * 60;
-    return want.clamp(leastBufferSeconds, mostBufferSeconds);
+    return want.clamp(least, mostBufferSeconds);
   }
 
   // -------------------------------------------------------------------

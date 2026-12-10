@@ -2,7 +2,6 @@ import 'dart:io' show Platform;
 
 import 'package:PiliPlus/common/widgets/custom_icon.dart';
 import 'package:PiliPlus/common/widgets/image_grid/image_grid_view.dart';
-import 'package:PiliPlus/http/init.dart';
 import 'package:PiliPlus/models/common/audio_normalization.dart';
 import 'package:PiliPlus/models/common/super_chat_type.dart';
 import 'package:PiliPlus/models/common/super_resolution_type.dart';
@@ -19,7 +18,6 @@ import 'package:PiliPlus/services/service_locator.dart';
 import 'package:PiliPlus/utils/android/android_helper.dart';
 import 'package:PiliPlus/utils/desktop/window_controller.dart';
 import 'package:PiliPlus/utils/extension/num_ext.dart';
-import 'package:PiliPlus/utils/flight_exit.dart';
 import 'package:PiliPlus/utils/flight_log.dart';
 import 'package:PiliPlus/utils/flight_mode.dart';
 import 'package:PiliPlus/utils/ios/pip_helper.dart';
@@ -36,34 +34,31 @@ import 'package:material_ui/material_ui.dart';
 List<SettingsModel> get playSettings => [
   // What it changes: FlightMode.
   SwitchModel(
-    title: '机上模式',
+    title: '弱网模式',
     subtitle:
-        '给飞机卫星 Wi-Fi 这类又慢又断的网络：最低画质和 64K 音质起播，'
-        '提前缓冲十分钟，断网一直等到恢复，画面带不动时自动只放声音。'
-        '下飞机后记得关掉',
-    leading: const Icon(Icons.flight_outlined),
+        '给飞机 Wi-Fi、高铁上的移动网络这类又慢又断的网络：画质跟着网速走、'
+        '64K 音质，多缓冲，断网一直等到恢复。打开后一直生效；'
+        '只想在网络差时用，开下面的自动开关就行',
+    leading: const Icon(Icons.network_check_outlined),
     setKey: SettingBoxKey.flightMode,
     defaultVal: false,
-    onChanged: (val) {
-      // Before the record stops with the mode, after it starts with it.
-      if (!val) FlightLog.event('off');
-      FlightMode.reset();
-      FlightExit.reset();
-      FlightExit.refresh();
-      Request.applyFlightMode();
-      FlightLog.sync();
-      if (val) FlightLog.event('on');
-      SmartDialog.showToast(
-        val ? '机上模式已开，从下一个视频起生效' : '机上模式已关，从下一个视频起恢复原来的画质',
-      );
-    },
+    onChanged: (_) => FlightMode.switched(),
   ),
-  // FlightMode.carries.
+  // FlightMode.auto.
   const SwitchModel(
-    title: '机上模式：网速好时升一档画质',
+    title: '弱网模式：网络差时自动开关',
+    subtitle: '播放老是转圈、请求老是失败时自动打开，网络稳定十分钟后自动关闭',
+    leading: Icon(Icons.auto_mode_outlined),
+    setKey: SettingBoxKey.flightAuto,
+    defaultVal: true,
+    onChanged: FlightMode.autoSet,
+  ),
+  // FlightMode.pick.
+  const SwitchModel(
+    title: '弱网模式：画质跟着网速走',
     subtitle:
-        '最近十分钟测到的网速是高一档画质码率（乘上倍速）的三倍以上，下一个视频就从高一档起播；'
-        '带不动会当场退回最低画质，十分钟内不再升。画质高一档，流量约多一倍，'
+        '按最近十分钟测到的网速选画质（网速是码率乘倍速的两倍以上才用），最高到设置的画质；'
+        '播放中带不动就降、带得动再升。关掉就一直用最低画质，除非手动选。'
         '套餐有流量上限时可以关掉',
     leading: Icon(Icons.hd_outlined),
     setKey: SettingBoxKey.flightRaiseQuality,
@@ -71,19 +66,19 @@ List<SettingsModel> get playSettings => [
   ),
   // FlightMode.tuner.
   const SwitchModel(
-    title: '机上模式：按现场自动调参数',
+    title: '弱网模式：按现场自动调参数',
     subtitle:
         '按实际测到的情况调：首字节慢就把超时放长、快就收短；'
-        '断网久了就多缓冲（十到二十分钟）；轮流试 2、4、6 条连接，用最快的。'
-        '关掉就用固定值（超时 15 秒、4 条连接、缓冲十分钟）',
+        '断网久了就多缓冲（最多二十分钟）；轮流试 2、4、6 条连接，用最快的。'
+        '关掉就用固定值（超时 15 秒、4 条连接、缓冲十分钟，自动打开时五分钟）',
     leading: Icon(Icons.tune_outlined),
     setKey: SettingBoxKey.flightAutoTune,
     defaultVal: true,
   ),
   // FlightLog.
   SwitchModel(
-    title: '机上模式：记录测量数据',
-    subtitle: '机上模式开着时记下网络和播放的情况，只存在手机里，用来以后调这个模式的参数',
+    title: '弱网模式：记录测量数据',
+    subtitle: '弱网模式开着时记下网络和播放的情况，只存在手机里，用来以后调这个模式的参数',
     leading: const Icon(Icons.query_stats_outlined),
     setKey: SettingBoxKey.flightMeasure,
     defaultVal: true,
@@ -92,7 +87,7 @@ List<SettingsModel> get playSettings => [
   NormalModel(
     onTap: (context, setState) => Get.to(const FlightLogPage()),
     leading: const Icon(Icons.network_check_outlined),
-    title: '机上测量',
+    title: '弱网测量',
     subtitle: '看记录的汇总、测一下网络、把记录发出来',
   ),
   NormalModel(

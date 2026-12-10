@@ -51,6 +51,54 @@ void main() {
       expect(speed.carries(600000, now: at(10 * 60 + 31)), isFalse);
     });
 
+    // 360P, 480P, 720P and 1080P, each with 64 kbit/s of sound.
+    const offered = [
+      (quality: 80, bandwidth: 2564000),
+      (quality: 64, bandwidth: 1364000),
+      (quality: 32, bandwidth: 664000),
+      (quality: 16, bandwidth: 364000),
+    ];
+
+    test('the best quality the link carries, however many steps up', () {
+      final speed = RipperLinkSpeed(headroom: 2);
+      // Nothing known: the lowest.
+      expect(speed.pick(offered, now: t0), 16);
+      for (var i = 0; i < 4; i++) {
+        speed.note(3000, now: at(i * 10));
+      }
+      // 3000 carries 1364 twice over, not 2564.
+      expect(speed.pick(offered, now: at(40)), 64);
+      // At twice the speed, half as much.
+      expect(speed.pick(offered, rate: 2, now: at(40)), 32);
+      // Slower than it is made needs no less.
+      expect(speed.pick(offered, rate: 0.5, now: at(40)), 64);
+      for (var i = 0; i < 8; i++) {
+        speed.note(6000, now: at(40 + i * 10));
+      }
+      expect(speed.pick(offered, now: at(120)), 80);
+      // Never above the quality set, which is the first offered.
+      expect(speed.pick(offered.sublist(2), now: at(120)), 32);
+      // After a quality that did not play: the lowest, for [rest].
+      speed.failed(now: at(120));
+      expect(speed.pick(offered, now: at(121)), 16);
+    });
+
+    test('down to what the link does now, or to the lowest', () {
+      final speed = RipperLinkSpeed(headroom: 2);
+      // 1500 carries 664 twice over.
+      expect(speed.lowerFrom(offered, 80, kbps: 1500), 32);
+      expect(speed.lowerFrom(offered, 80, kbps: 3000), 64);
+      // Never to the quality it is on, whatever the speed says.
+      expect(speed.lowerFrom(offered, 64, kbps: 9000), 32);
+      expect(speed.lowerFrom(offered, 80, kbps: 1500, rate: 2), 16);
+      // Unknown, or too little for any: the lowest.
+      expect(speed.lowerFrom(offered, 80), 16);
+      expect(speed.lowerFrom(offered, 80, kbps: 100), 16);
+      // Nothing below the lowest, and nothing for a quality not offered.
+      expect(speed.lowerFrom(offered, 16, kbps: 1500), isNull);
+      expect(speed.lowerFrom(offered, 112, kbps: 1500), isNull);
+    });
+
     test('a raise taken back is not tried again for ten minutes', () {
       final speed = RipperLinkSpeed();
       for (var i = 0; i < 6; i++) {
