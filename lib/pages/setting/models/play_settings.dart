@@ -45,13 +45,14 @@ List<SettingsModel> get playSettings => [
     onChanged: (_) => FlightMode.switched(),
   ),
   // FlightMode.auto.
-  const SwitchModel(
+  SwitchModel(
     title: '弱网模式：网络差时自动开关',
     subtitle:
         '播放老是转圈、请求老是失败时自动打开，网络稳定十分钟后自动关闭。'
         '自动打开时缓冲两分钟、画质随网速很快地升降（适合高铁这类一会儿好一会儿差的网络）；'
-        '手动打开是缓冲十分钟以上、画质换得慢（适合飞机这类一断几分钟的网络）',
-    leading: Icon(Icons.auto_mode_outlined),
+        '手动打开是缓冲十分钟以上、画质换得慢（适合飞机这类一断几分钟的网络）'
+        '${FlightMode.autoNote}',
+    leading: const Icon(Icons.auto_mode_outlined),
     setKey: SettingBoxKey.flightAuto,
     defaultVal: true,
     onChanged: FlightMode.autoSet,

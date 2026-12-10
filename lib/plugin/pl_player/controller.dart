@@ -3019,10 +3019,14 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   Timer? _linkWatch;
 
   /// A start's first seconds of waiting, and a seek's, are every link's:
-  /// not counted. A live room's in 弱网模式 are its own doing
-  /// ([_flightLiveBuffer]).
-  static const _linkGrace = 3;
-  static const _linkGraceLive = 12;
+  /// not counted. Ten of them: it was three, and a start takes three to
+  /// five seconds on a good link (a live room's 2.5 to 6.3 in the logs)
+  /// and six to ten on an airliner's. Three videos opened in three minutes
+  /// were then three waits, which is what switches the mode on, and in the
+  /// mode a start is slower still, so that it stayed on: a good link was
+  /// taken for a weak one for as long as the app was used. A start that
+  /// takes more than ten seconds is a link that is gone.
+  static const _linkGrace = 10;
 
   /// What playback does is told to FlightMode.auto, a second at a time
   /// while the app is in front: waiting on the download, or playing. In
@@ -3072,8 +3076,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           !played ||
           DateTime.now().difference(_appMovedAt) < const Duration(seconds: 5);
       if (run == 1 && !expected) _pace.stalled();
-      final grace = isLive && FlightMode.on ? _linkGraceLive : _linkGrace;
-      if (!expected || run > grace) FlightMode.noteWaited();
+      if (!expected || run > _linkGrace) FlightMode.noteWaited();
     });
   }
 

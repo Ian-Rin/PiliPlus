@@ -3,6 +3,7 @@ import 'package:PiliPlus/models/common/video/base_quality.dart';
 import 'package:PiliPlus/utils/flight_exit.dart';
 import 'package:PiliPlus/utils/flight_log.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
+import 'package:PiliPlus/utils/utils.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:thread_ripper/link_speed.dart';
@@ -86,9 +87,38 @@ abstract final class FlightMode {
   static void _autoChanged(bool weak) {
     final why = weak ? auto.why() : null;
     Pref.flightAutoOn = weak;
+    _autoWhy = why;
+    // To the app's log (设置 → 日志) whether the record is on or not: the
+    // switch in the settings shows the viewer's own setting, and a mode
+    // that went on by itself was otherwise told by one passing line.
+    Utils.reportError(
+      weak ? '[弱网模式] 自动打开：${_said(why)}' : '[弱网模式] 自动关闭',
+    );
     // Set by the viewer as well: on before and after, and nothing to do.
     if (!Pref.flightModeSet) switched(byItself: true, why: why);
   }
+
+  static String? _autoWhy;
+
+  /// [RipperWeakLink.why], as the viewer reads it.
+  static String _said(String? why) {
+    if (why == null) return '原因没有记下';
+    final parts = why.split(' ');
+    final value = parts.length > 1 ? parts[1] : '';
+    return switch (parts.first) {
+      'waited' => '最近 3 分钟播放等下载 ${value.replaceAll('s', '')} 秒',
+      'waits' => '最近 3 分钟播放卡了 $value 次',
+      'breaks' => '最近 3 分钟断流 $value 次',
+      'failed' => '最近 3 分钟请求 $value 个没有回应',
+      'slow' => '请求的回应时间中位 ${value.replaceAll('ms', '')} 毫秒',
+      _ => why,
+    };
+  }
+
+  /// For the settings: that it is on by itself now, and what for. Empty
+  /// where it is not.
+  static String get autoNote =>
+      on && !setByHand ? '\n现在：自动开着（${_said(_autoWhy)}）' : '';
 
   /// A second of playback waiting on the download, or played; a request of
   /// the app's own, answered after [ms] or not at all; a stream that broke
@@ -315,8 +345,7 @@ abstract final class FlightMode {
       current,
       kbps:
           waited != null &&
-              DateTime.now().difference(waited.at) <
-                  const Duration(seconds: 30)
+              DateTime.now().difference(waited.at) < const Duration(seconds: 30)
           ? waited.kbps
           : null,
       rate: rate,
