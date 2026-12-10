@@ -18,14 +18,24 @@
 
 /// See the head of this file. One for a player, told what playback does.
 class RipperPace {
-  RipperPace({DateTime Function()? now}) : _now = now ?? DateTime.now;
+  RipperPace({
+    DateTime Function()? now,
+    this.growth = 1.0,
+    this.stallWindow = const Duration(minutes: 2),
+    this.leastWait = 4.0,
+    this.mostWait = 10.0,
+    this.waitStep = 2.0,
+  }) : _now = now ?? DateTime.now;
 
   final DateTime Function() _now;
 
-  static const stallWindow = Duration(minutes: 2);
-  static const leastWait = 4.0;
-  static const mostWait = 10.0;
-  static const waitStep = 2.0;
+  /// Seconds [ahead] grows by for every second played on the same quality.
+  final double growth;
+
+  final Duration stallWindow;
+  final double leastWait;
+  final double mostWait;
+  final double waitStep;
 
   int _stable = 0;
   final _stalls = <DateTime>[];
@@ -44,8 +54,9 @@ class RipperPace {
   }
 
   /// Seconds to download ahead, within [least] and [most].
-  int ahead({required int least, required int most}) =>
-      most <= least ? least : (least + _stable).clamp(least, most);
+  int ahead({required int least, required int most}) => most <= least
+      ? least
+      : (least + (_stable * growth).round()).clamp(least, most);
 
   /// Seconds to gather before playing on after a dry spell.
   double get pauseWait {

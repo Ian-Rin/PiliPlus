@@ -23,8 +23,29 @@ import 'package:thread_ripper/speed_memory.dart';
 
 /// See the head of this file. One for a video, from its start to its end.
 class RipperQualityWatch {
-  RipperQualityWatch({required this.offered, required this.current})
-    : assert(offered.isNotEmpty);
+  RipperQualityWatch({
+    required this.offered,
+    required this.current,
+    this.downAt = 1.2,
+    this.lowApart = const Duration(seconds: 4),
+    this.lowWithin = const Duration(seconds: 60),
+    this.minGap = const Duration(seconds: 60),
+    this.upHold = const Duration(seconds: 20),
+    this.upRest = const Duration(minutes: 10),
+    this.headroom = RipperSpeedMemory.headroom,
+    this.downAhead,
+  }) : assert(offered.isNotEmpty);
+
+  /// With more than this downloaded ahead, a slow speed lowers nothing.
+  /// The player drops what it has ahead at a change of quality, and the
+  /// proxy's speeds are of the link whenever the player is filling its
+  /// buffer, not only when it has run short: a slow minute with three
+  /// minutes ahead was answered by throwing the three minutes away and
+  /// waiting for the lower quality to fill, where they would have played
+  /// through it (simulated on trains' and an airliner's links,
+  /// tool/sim/RESULTS.md: a third to two thirds as many changes, less
+  /// waiting, a higher quality). Null: lowered whatever is ahead.
+  final Duration? downAhead;
 
   /// The stream of the quality set first, then those of the qualities below
   /// it, best first, each with its bitrate in bits a second (0 if it states
@@ -36,16 +57,20 @@ class RipperQualityWatch {
 
   /// Below the bitrate played times this, a speed measured while the player
   /// waited does not carry the quality: playback stops again and again.
-  static const downAt = 1.2;
+  final double downAt;
 
   /// Two such speeds this far apart at least (one run of the meter gives
   /// several within a second), and no further than [lowWithin].
-  static const lowApart = Duration(seconds: 4);
-  static const lowWithin = Duration(seconds: 60);
+  final Duration lowApart;
+  final Duration lowWithin;
 
-  static const minGap = Duration(seconds: 60);
-  static const upHold = Duration(seconds: 20);
-  static const upRest = Duration(minutes: 10);
+  final Duration minGap;
+  final Duration upHold;
+  final Duration upRest;
+
+  /// A quality is carried when its bitrate times this is within the speed:
+  /// upstream's [RipperSpeedMemory.headroom] unless set otherwise.
+  final double headroom;
 
   /// A raise followed by a lowering within this was a mistake.
   static const _raiseTested = Duration(minutes: 2);
@@ -58,18 +83,32 @@ class RipperQualityWatch {
   DateTime? _raisedAt;
   DateTime? _noRaiseUntil;
 
-  static bool _carries(({int quality, int bandwidth}) stream, double kbps) =>
-      stream.bandwidth > 0 &&
-      stream.bandwidth * RipperSpeedMemory.headroom <= kbps * 1000;
+  bool _carries(({int quality, int bandwidth}) stream, double kbps) =>
+      stream.bandwidth > 0 && stream.bandwidth * headroom <= kbps * 1000;
+
+  /// [RipperSpeedMemory.pick] with this watch's [headroom].
+  int _pick(List<({int quality, int bandwidth})> offered, int kbps) {
+    if (headroom == RipperSpeedMemory.headroom) {
+      return RipperSpeedMemory.pick(offered, kbps);
+    }
+    for (final stream in offered) {
+      if (stream.bandwidth <= 0 || stream.bandwidth * headroom <= kbps * 1000) {
+        return stream.quality;
+      }
+    }
+    return offered.last.quality;
+  }
 
   /// A speed the proxy measured (BtrRangeProxy.onSpeed), with the playback
   /// [rate] (at twice the speed a quality needs twice its bitrate). Returns
   /// the quality to change to, which is then [current]; null for none.
+  /// [ahead]: how much of the video is downloaded past the playhead.
   int? speed(
     int kbps, {
     required bool sustained,
     required DateTime now,
     double rate = 1,
+    Duration? ahead,
   }) {
     if (kbps <= 0) return null;
     final at = offered.indexWhere((stream) => stream.quality == current);
@@ -82,6 +121,9 @@ class RipperQualityWatch {
           playing > 0 &&
           have * 1000 < playing * downAt &&
           at < offered.length - 1;
+      // Much ahead still ([downAhead]): as if it had not been measured.
+      final hold = downAhead;
+      if (low && hold != null && ahead != null && ahead > hold) return null;
       if (!low) {
         _lowAt = null;
       } else {
@@ -97,7 +139,7 @@ class RipperQualityWatch {
           _noRaiseUntil = now.add(upRest);
         }
         return _change(
-          RipperSpeedMemory.pick(offered.sublist(at + 1), have.floor()),
+          _pick(offered.sublist(at + 1), have.floor()),
           now,
         );
       }

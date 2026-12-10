@@ -404,6 +404,21 @@ abstract final class FlightMode {
   /// took longer makes it more.
   static const autoBufferSeconds = 120;
 
+  /// Where the mode switched itself on (the ordinary quality rule,
+  /// RipperQualityWatch), two figures of its own, from a simulation of the
+  /// rule on trains' and an airliner's links (packages/thread_ripper/
+  /// tool/sim/RESULTS.md, docs/thread-ripper.md 2026-12-10):
+  /// - [downAhead]: a slow speed lowers the quality only with no more than
+  ///   this ahead. A change throws away what is ahead, which would have
+  ///   played through the slow spell.
+  /// - [upRest]: a raise that was taken back keeps the next one off for
+  ///   this long, not the ten minutes it is elsewhere. Five is a little
+  ///   better on trains and no worse anywhere; two, which the trains
+  ///   liked best, lost on the worst link (350 km/h with tunnels), where
+  ///   it raises and fails again and again.
+  static const downAhead = Duration(seconds: 30);
+  static const upRest = Duration(minutes: 5);
+
   /// What a video playing is to have downloaded ahead before its quality
   /// is raised: the raise throws it away.
   static const raiseBuffer = Duration(seconds: 20);

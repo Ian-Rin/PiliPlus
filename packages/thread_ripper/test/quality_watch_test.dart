@@ -143,18 +143,21 @@ void main() {
     expect(watch.speed(6500, sustained: false, now: at(61)), 80);
   });
 
-  test('lowered from outside right after a raise: no raise for ten minutes', () {
-    final watch = RipperQualityWatch(offered: offered, current: 64);
-    expect(watch.speed(6500, sustained: false, now: at(0)), isNull);
-    expect(watch.speed(6500, sustained: false, now: at(21)), 80);
-    watch.lowered(64, at(60));
-    for (var t = 130; t < 600; t += 30) {
-      expect(watch.speed(6500, sustained: false, now: at(t)), isNull);
-    }
-    // Ten minutes after the lowering.
-    expect(watch.speed(6500, sustained: false, now: at(659)), isNull);
-    expect(watch.speed(6500, sustained: false, now: at(661)), 80);
-  });
+  test(
+    'lowered from outside right after a raise: no raise for ten minutes',
+    () {
+      final watch = RipperQualityWatch(offered: offered, current: 64);
+      expect(watch.speed(6500, sustained: false, now: at(0)), isNull);
+      expect(watch.speed(6500, sustained: false, now: at(21)), 80);
+      watch.lowered(64, at(60));
+      for (var t = 130; t < 600; t += 30) {
+        expect(watch.speed(6500, sustained: false, now: at(t)), isNull);
+      }
+      // Ten minutes after the lowering.
+      expect(watch.speed(6500, sustained: false, now: at(659)), isNull);
+      expect(watch.speed(6500, sustained: false, now: at(661)), 80);
+    },
+  );
 
   test('a stream that states no bitrate: nothing to go by', () {
     const unknown = [
@@ -173,5 +176,78 @@ void main() {
     final watch = RipperQualityWatch(offered: offered, current: 16);
     expect(watch.speed(100, sustained: true, now: at(0)), isNull);
     expect(watch.speed(100, sustained: true, now: at(5)), isNull);
+  });
+
+  group('with much downloaded ahead', () {
+    RipperQualityWatch watch() => RipperQualityWatch(
+      offered: offered,
+      current: 80,
+      downAhead: const Duration(seconds: 30),
+    );
+
+    test('a slow speed lowers nothing', () {
+      final held = watch();
+      const much = Duration(minutes: 3);
+      expect(
+        held.speed(3000, sustained: true, now: at(0), ahead: much),
+        isNull,
+      );
+      expect(
+        held.speed(3000, sustained: true, now: at(5), ahead: much),
+        isNull,
+      );
+      expect(
+        held.speed(3000, sustained: true, now: at(10), ahead: much),
+        isNull,
+      );
+      expect(held.current, 80);
+    });
+
+    test('it does once the buffer is short, from two speeds seen then', () {
+      final held = watch();
+      const much = Duration(minutes: 3);
+      const little = Duration(seconds: 20);
+      expect(
+        held.speed(3000, sustained: true, now: at(0), ahead: much),
+        isNull,
+      );
+      expect(
+        held.speed(3000, sustained: true, now: at(5), ahead: much),
+        isNull,
+      );
+      // Those above were not counted: two more, apart.
+      expect(
+        held.speed(3000, sustained: true, now: at(10), ahead: little),
+        isNull,
+      );
+      expect(held.speed(3000, sustained: true, now: at(15), ahead: little), 64);
+    });
+
+    test('a raise is not held', () {
+      final held = RipperQualityWatch(
+        offered: offered,
+        current: 64,
+        downAhead: const Duration(seconds: 30),
+      );
+      const much = Duration(minutes: 3);
+      expect(
+        held.speed(9000, sustained: true, now: at(100), ahead: much),
+        isNull,
+      );
+      expect(held.speed(9000, sustained: true, now: at(125), ahead: much), 80);
+    });
+
+    test('without the figure, or without the buffer told, as before', () {
+      final plain = RipperQualityWatch(offered: offered, current: 80);
+      const much = Duration(minutes: 3);
+      expect(
+        plain.speed(3000, sustained: true, now: at(0), ahead: much),
+        isNull,
+      );
+      expect(plain.speed(3000, sustained: true, now: at(5), ahead: much), 64);
+      final untold = watch();
+      expect(untold.speed(3000, sustained: true, now: at(0)), isNull);
+      expect(untold.speed(3000, sustained: true, now: at(5)), 64);
+    });
   });
 }

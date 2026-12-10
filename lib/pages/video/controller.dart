@@ -1355,6 +1355,9 @@ class VideoDetailController extends GetxController
       rate: player.longPressStatus.value
           ? player.lastPlaybackSpeed
           : player.playbackSpeed,
+      // 弱网模式: with much ahead a slow speed lowers nothing, the buffer
+      // plays through it (RipperQualityWatch.downAhead).
+      ahead: FlightMode.on ? state.buffer - state.position : null,
     );
     if (to == null) return;
     if (data.dash?.video?.any((video) => video.id == to) != true) {
@@ -1746,7 +1749,16 @@ class VideoDetailController extends GetxController
             offered != null &&
                 offered.length > 1 &&
                 offered.any((stream) => stream.quality == targetQuality)
-            ? RipperQualityWatch(offered: offered, current: targetQuality)
+            ? RipperQualityWatch(
+                offered: offered,
+                current: targetQuality,
+                // 弱网模式's own (FlightMode says why); the buffer is told
+                // to it in the mode alone ([onRipperSpeed]).
+                downAhead: FlightMode.downAhead,
+                upRest: FlightMode.on
+                    ? FlightMode.upRest
+                    : const Duration(minutes: 10),
+              )
             : null;
       }
       _setVideoHeight();
