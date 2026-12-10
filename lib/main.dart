@@ -187,7 +187,11 @@ void main() async {
       'MPV Api Version':
           '${NativePlayer.apiVersion >> 16}.${NativePlayer.apiVersion & 0xFFFF}',
     };
-    final fileHandler = await JsonFileHandler.init();
+    // Not the device's description with every entry: it is the same in
+    // all of them, half of each, and the log page shows it from the device.
+    final fileHandler = await JsonFileHandler.init(
+      enableDeviceParameters: false,
+    );
 
     Catcher2(
       [?fileHandler, const ConsoleHandler()],

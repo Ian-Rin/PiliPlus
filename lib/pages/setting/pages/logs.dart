@@ -27,7 +27,12 @@ class LogsPage extends StatefulWidget {
 }
 
 class _LogsPageState extends State<LogsPage> {
+  /// One card for the entries that say the same ([_sameAs]): the newest
+  /// of them, with how many there are. The newest group first.
   List<_ExpandedItem<Report>> logsContent = [];
+
+  /// Every entry, the newest first.
+  List<Report> _all = const [];
   _ExpandedItem<_DeviceInfo>? _deviceInfo;
   late bool enableLog = Pref.enableLog;
 
@@ -50,51 +55,48 @@ class _LogsPageState extends State<LogsPage> {
 
   Future<void> getLog() async {
     final logsPath = await LoggerUtils.getLogsPath();
-    logsContent = (await logsPath.readAsLines()).reversed.map((i) {
+    _all = (await logsPath.readAsLines()).reversed.map((i) {
       try {
-        final log = Report.fromJson(jsonDecode(i));
-        return _ExpandedItem(log);
+        return Report.fromJson(jsonDecode(i));
       } catch (e, s) {
-        return _ExpandedItem(
-          Report(
-            'Parse log failed: $e\n\n\n$i',
-            s,
-            DateTime.now(),
-            const {},
-            const {},
-            const {},
-            null,
-          ),
+        return Report(
+          'Parse log failed: $e\n\n\n$i',
+          s,
+          DateTime.now(),
+          const {},
+          const {},
+          const {},
+          null,
         );
       }
     }).toList();
+    final groups = <String, _ExpandedItem<Report>>{};
+    for (final log in _all) {
+      final group = groups.putIfAbsent(_sameAs(log), () => _ExpandedItem(log))
+        ..count += 1;
+      if (group.recent.length < 3) group.recent.add(log);
+    }
+    logsContent = groups.values.toList();
     if (mounted) {
       setState(() {});
     }
   }
 
-  /// The newest [most] entries (all of them without), each in short
-  /// ([_brief]), under the device's and the app's description once: every
-  /// entry repeated those twenty lines, and a few entries were too long to
-  /// paste.
-  void copyLogs([int? most]) {
-    final info = switch (_deviceInfo?.item) {
-      final info? => Report(
-        '',
-        null,
-        DateTime(1970),
-        info.$1,
-        info.$2,
-        info.$3,
-        null,
-      ).formatInfo(),
-      null => '',
-    };
-    final entries = most == null ? logsContent : logsContent.take(most);
-    Utils.copyText(
-      '```\n$info${entries.map((e) => _brief(e.item)).join('\n')}```',
-      needToast: false,
-    );
+  String get _info => switch (_deviceInfo?.item) {
+    final info? => Report(
+      '',
+      null,
+      DateTime(1970),
+      info.$1,
+      info.$2,
+      info.$3,
+      null,
+    ).formatInfo(),
+    null => '',
+  };
+
+  void _copied(String text) {
+    Utils.copyText('```\n$text```', needToast: false);
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -103,6 +105,50 @@ class _LogsPageState extends State<LogsPage> {
         ),
       );
     }
+  }
+
+  /// What there is, short enough to paste whatever the number of entries:
+  /// how many of each group and when its last was, then the newest entry
+  /// of each of the commonest groups, cut short.
+  void copyOverview() {
+    const most = 12;
+    const longest = 1000;
+    final format = DateFormatUtils.longFormatDs.format;
+    final groups = List.of(logsContent)
+      ..sort((a, b) => b.count.compareTo(a.count));
+    final sb = StringBuffer(_info);
+    if (_all.isNotEmpty) {
+      sb.writeln(
+        '------- 共 ${_all.length} 条，'
+        '${format(_all.last.dateTime)} 到 ${format(_all.first.dateTime)} '
+        '-------',
+      );
+    }
+    for (final group in groups.take(40)) {
+      final line = group.item.error.toString().trimLeft().split('\n').first;
+      sb.writeln(
+        '${group.count} 条，最近 ${format(group.item.dateTime)}：'
+        '${line.length > 80 ? '${line.substring(0, 80)}…' : line}',
+      );
+    }
+    if (groups.length > 40) sb.writeln('另有 ${groups.length - 40} 种');
+    sb.writeln('------- 最多的几种，各自最近一条 -------');
+    for (final group in groups.take(most)) {
+      final text = _brief(group.item);
+      sb.write(
+        text.length > longest ? '${text.substring(0, longest)}…\n' : text,
+      );
+    }
+    _copied(sb.toString());
+  }
+
+  /// The newest [most] entries (all of them without), each in short
+  /// ([_brief]), under the device's and the app's description once: every
+  /// entry repeated those twenty lines, and a few entries were too long to
+  /// paste.
+  void copyLogs([int? most]) {
+    final entries = most == null ? _all : _all.take(most);
+    _copied('$_info${entries.map(_brief).join('\n')}');
   }
 
   Future<void> clearLogs() async {
@@ -115,6 +161,7 @@ class _LogsPageState extends State<LogsPage> {
           ),
         );
         logsContent.clear();
+        _all = const [];
         setState(() {});
       }
     }
@@ -155,6 +202,10 @@ class _LogsPageState extends State<LogsPage> {
                   );
                 },
                 child: Text('${enableLog ? '关闭' : '开启'}日志'),
+              ),
+              PopupMenuItem(
+                onTap: copyOverview,
+                child: const Text('复制概况'),
               ),
               PopupMenuItem(
                 onTap: () => copyLogs(10),
@@ -209,6 +260,21 @@ class _LogsPageState extends State<LogsPage> {
     );
   }
 }
+
+/// What [report] says, without what differs from one time to the next:
+/// its first line (the second too where the first is only the words in
+/// square brackets, as of mpv 报错), addresses and numbers left out. Entries
+/// the same in this are one card.
+String _sameAs(Report report) {
+  final lines = report.error.toString().trimLeft().split('\n');
+  var head = lines.first.trimRight();
+  if (head.endsWith(']') && lines.length > 1) head = '$head ${lines[1]}';
+  head = head.replaceAll(_address, 'URL').replaceAll(_number, 'N');
+  return head.length > 160 ? head.substring(0, 160) : head;
+}
+
+final _address = RegExp(r'https?://\S+');
+final _number = RegExp(r'\d+');
 
 typedef _DeviceInfo = (
   Map<String, dynamic>,
@@ -354,7 +420,9 @@ class _ReportCard extends StatelessWidget {
                   overflow: .ellipsis,
                 ),
                 Text(
-                  dateTime,
+                  report.count > 1
+                      ? '$dateTime · 共 ${report.count} 条'
+                      : dateTime,
                   style: TextStyle(
                     height: 1.2,
                     color: colorScheme.outline,
@@ -369,8 +437,11 @@ class _ReportCard extends StatelessWidget {
             iconSize: 22,
             tooltip: '复制',
             onPressed: () {
+              // The newest few of them.
               Utils.copyText(
-                '```\n${_brief(report.item)}```',
+                '```\n'
+                '${report.count > report.recent.length ? '同样的共 ${report.count} 条，最近 ${report.recent.length} 条：\n' : ''}'
+                '${report.recent.map(_brief).join('\n')}```',
                 needToast: false,
               );
               ScaffoldMessenger.of(context).showSnackBar(
@@ -496,6 +567,11 @@ Widget _card(List<Widget> contents) {
 class _ExpandedItem<T> {
   bool isExpanded = false;
   final T item;
+
+  /// How many entries this card stands for, and the newest few of them
+  /// ([item] the first).
+  int count = 0;
+  final recent = <T>[];
 
   _ExpandedItem(this.item);
 
