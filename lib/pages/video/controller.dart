@@ -1092,6 +1092,7 @@ class VideoDetailController extends GetxController
     _flightStreams = null;
     _flightChangedAt = null;
     _flightLoweredAt = null;
+    FlightMode.playing(stream.id);
     _flightLater = FlightMode.on || videos.isEmpty
         ? null
         : (videos: videos, response: response, want: want);
@@ -1114,14 +1115,17 @@ class VideoDetailController extends GetxController
     });
     final name = VideoQuality.fromCode(stream.id).shortDesc;
     final byHand = FlightMode.handHolds;
-    final speed = kbps == null ? '' : '约 ${(kbps / 1000).toStringAsFixed(1)} Mbit/s，';
+    // Without a speed it starts where the video before it played.
+    final why = kbps == null
+        ? '还没测到网速，按上一个视频的画质'
+        : '网速约 ${(kbps / 1000).toStringAsFixed(1)} Mbit/s，';
     plPlayerController.noteBeforeOpen(
       DateTime.now(),
       byHand
           ? '弱网模式：按手动选的画质从 $name 开始'
-          : '弱网模式：网速$speed从 $name 开始（码率 ${(stream.bandWidth ?? 0) ~/ 1000} kbit/s）',
+          : '弱网模式：$why从 $name 开始（码率 ${(stream.bandWidth ?? 0) ~/ 1000} kbit/s）',
     );
-    if (!byHand) {
+    if (!byHand && kbps != null) {
       SmartDialog.showToast(
         '网速够用，从 $name 开始',
         displayTime: const Duration(seconds: 2),
@@ -1129,12 +1133,6 @@ class VideoDetailController extends GetxController
     }
   }
 
-  /// 弱网模式: a speed was noted (PlPlayerController's onFlightSpeed, set
-  /// by the page showing). The video playing is raised to the best quality
-  /// the link has come to carry, in one change however many steps: a
-  /// change drops what the player downloaded ahead (mpv reads every track
-  /// anew), so there is none within [FlightMode.raiseGap] of the last, and
-  /// none for the end of a video.
   /// What a video started outside 弱网模式 has, for [flightJoin].
   ({List<VideoItem> videos, PlayUrlModel response, int want})? _flightLater;
 
@@ -1185,7 +1183,7 @@ class VideoDetailController extends GetxController
       return;
     }
     if (state.duration > Duration.zero &&
-        state.duration - state.position < FlightMode.raiseGap) {
+        state.duration - state.position < FlightMode.raiseLeft) {
       return;
     }
     // A raise throws away what is downloaded ahead: not from a buffer
@@ -1230,6 +1228,7 @@ class VideoDetailController extends GetxController
       '网速够用了，画质升到 $toName',
       displayTime: const Duration(seconds: 2),
     );
+    FlightMode.playing(to);
     _flightAuto = to;
     _flightChangedAt = now;
     currentVideoQa.value = VideoQuality.fromCode(to);
@@ -1271,6 +1270,7 @@ class VideoDetailController extends GetxController
       return null;
     }
     FlightMode.lowered();
+    FlightMode.playing(to);
     _flightAuto = to;
     _flightChangedAt = now;
     _flightLoweredAt = now;

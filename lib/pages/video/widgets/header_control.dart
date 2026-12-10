@@ -943,6 +943,7 @@ class HeaderControlState extends State<HeaderControl>
                         // 弱网模式: theirs, for this video and to start
                         // the ones after it on.
                         if (FlightMode.on) FlightMode.handPicked();
+                        FlightMode.playing(newQa.code);
 
                         SmartDialog.showToast("画质已变为：${newQa.desc}");
 

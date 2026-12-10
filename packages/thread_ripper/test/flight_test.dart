@@ -91,12 +91,29 @@ void main() {
       // Never to the quality it is on, whatever the speed says.
       expect(speed.lowerFrom(offered, 64, kbps: 9000), 32);
       expect(speed.lowerFrom(offered, 80, kbps: 1500, rate: 2), 16);
-      // Unknown, or too little for any: the lowest.
-      expect(speed.lowerFrom(offered, 80), 16);
+      // Unknown: the one below. Too little for any: the lowest.
+      expect(speed.lowerFrom(offered, 80), 64);
+      expect(speed.lowerFrom(offered, 64), 32);
       expect(speed.lowerFrom(offered, 80, kbps: 100), 16);
       // Nothing below the lowest, and nothing for a quality not offered.
       expect(speed.lowerFrom(offered, 16, kbps: 1500), isNull);
       expect(speed.lowerFrom(offered, 112, kbps: 1500), isNull);
+    });
+
+    test('nothing known: what played last, or the best below it', () {
+      final speed = RipperLinkSpeed(headroom: 2);
+      expect(speed.pick(offered, now: at(0)), 16);
+      expect(speed.pick(offered, held: 64, now: at(0)), 64);
+      // Not offered (a quality above the one set): the best below it.
+      expect(speed.pick(offered, held: 112, now: at(0)), 80);
+      expect(speed.pick(offered, held: 74, now: at(0)), 64);
+      expect(speed.pick(offered, held: 6, now: at(0)), 16);
+      // Known, and the speeds decide, up or down.
+      for (var i = 0; i < 4; i++) {
+        speed.note(1500, now: at(i * 10));
+      }
+      expect(speed.pick(offered, held: 80, now: at(40)), 32);
+      expect(speed.pick(offered, held: 16, now: at(40)), 32);
     });
 
     test('a raise taken back is not tried again for ten minutes', () {

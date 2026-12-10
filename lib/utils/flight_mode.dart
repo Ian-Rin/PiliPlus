@@ -177,10 +177,33 @@ abstract final class FlightMode {
   /// a stream's bitrate, where it was three times and one step at most: a
   /// quality that does not play is lowered as it plays now, which costs a
   /// spinner, not the picture.
-  static final _link = RipperLinkSpeed(
-    headroom: 2,
-    rest: const Duration(minutes: 3),
-  );
+  ///
+  /// No rest after a quality was lowered ([lowered]): the speeds before it
+  /// are forgotten, and until there are new ones a video starts on what
+  /// played last ([playing]). With three minutes of the lowest for every
+  /// video after one lowering it was "直接降到 360P 然后很久不向上".
+  static final _link = RipperLinkSpeed(headroom: 2, rest: Duration.zero);
+
+  static int? _played;
+  static DateTime _playedAt = DateTime(0);
+  static const _playedFor = Duration(minutes: 10);
+
+  /// A video plays at [quality] from here on, in the mode or out of it:
+  /// where the next one starts while the link's speed is not known.
+  static void playing(int quality) {
+    _played = quality;
+    _playedAt = DateTime.now();
+  }
+
+  /// A second of it played.
+  static void playingNow() {
+    if (_played != null) _playedAt = DateTime.now();
+  }
+
+  static int? get _held =>
+      _played != null && DateTime.now().difference(_playedAt) < _playedFor
+      ? _played
+      : null;
 
   /// A speed the proxy measured on the video playing; [sustained]: while
   /// the player waited on the download, which is what the link does now
@@ -202,12 +225,15 @@ abstract final class FlightMode {
   /// The quality to play of [offered] (the stream of the quality set
   /// first, then those below it, best first, each with its picture's and
   /// sound's bitrate together), at the playback speed [rate]: the best the
-  /// last ten minutes' speeds carry twice over, by their median; the
-  /// lowest while there are too few of them.
+  /// last ten minutes' speeds carry twice over, by their median; while
+  /// there are too few of them, the quality that played last ([playing])
+  /// if that was within ten minutes, and the lowest otherwise.
   static int pick(
     List<({int quality, int bandwidth})> offered, {
     double rate = 1,
-  }) => followsLink ? _link.pick(offered, rate: rate) : offered.last.quality;
+  }) => followsLink
+      ? _link.pick(offered, rate: rate, held: _held)
+      : offered.last.quality;
 
   /// The quality to go down to from [current], which kept playback
   /// waiting; null if there is none below it.
@@ -236,8 +262,17 @@ abstract final class FlightMode {
   static const lowerWait = 10;
 
   /// A quality did not play and was lowered: what was measured before is
-  /// forgotten, and none is raised to for a few minutes.
+  /// forgotten.
   static void lowered() => _link.failed();
+
+  /// A start may keep playback waiting this much longer before its
+  /// quality is lowered (or the viewer asked): a start on the lowest
+  /// quality took 6 to 10 s on a flight's link that then carried it, and
+  /// one above it takes longer by as much as it is larger.
+  static const startGrace = 10;
+
+  /// A video with less than this left to play is not raised.
+  static const raiseLeft = Duration(minutes: 1);
 
   /// No sooner after a change of quality is the video playing raised: a
   /// change drops what the player had downloaded ahead, minutes of it.
@@ -300,13 +335,15 @@ abstract final class FlightMode {
     _pictureKeptUntil = soundOnly ? null : DateTime.now().add(_pictureKeptFor);
   }
 
-  /// The mode was switched on or off: nothing of the last flight is kept.
+  /// The mode was switched on or off by hand: the viewer's choices in it
+  /// and the tuner's figures start over. Not the link's speeds, nor the
+  /// quality that played last: they are of the link the phone is on now,
+  /// and without them the first videos in the mode were on the lowest
+  /// quality whatever the link did a minute before.
   static void reset() {
     byFallback = false;
     _pictureKeptUntil = null;
     _handUntil = null;
-    _waitedAt = null;
-    _link.clear();
     _tuner = _newTuner();
   }
 }

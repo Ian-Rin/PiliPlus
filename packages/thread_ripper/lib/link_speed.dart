@@ -80,16 +80,30 @@ class RipperLinkSpeed {
   /// then those of the qualities below it, best first, each with the
   /// bitrate of its picture and sound together in bits a second (0 if it
   /// states none), played at [rate] (at twice the speed a stream needs twice
-  /// its bitrate). The best one [carries]; the lowest if it carries none,
-  /// which is also what nothing known and a raise that failed lately give.
+  /// its bitrate). The best one [carries]; the lowest if it carries none.
+  ///
+  /// While nothing is known (too few speeds, or a raise that failed
+  /// lately): [held], the quality that played last, or the best offered
+  /// below it; the lowest without one. A video before this one played at
+  /// it moments ago, which says more of the link than nothing does.
   int pick(
     List<({int quality, int bandwidth})> offered, {
     double rate = 1,
+    int? held,
     DateTime? now,
   }) {
     assert(offered.isNotEmpty);
     final at = now ?? DateTime.now();
     final times = rate > 1 ? rate : 1.0;
+    final resting = _restUntil != null && at.isBefore(_restUntil!);
+    if (resting || median(now: at) == null) {
+      if (held != null) {
+        for (final stream in offered) {
+          if (stream.quality <= held) return stream.quality;
+        }
+      }
+      return offered.last.quality;
+    }
     for (final stream in offered) {
       if (carries((stream.bandwidth * times).round(), now: at)) {
         return stream.quality;
@@ -101,8 +115,10 @@ class RipperLinkSpeed {
   /// The quality to go down to from [current], which kept playback waiting
   /// on a link doing [kbps] meanwhile (null if that is not known): the best
   /// of [offered] below it that [kbps] carries with [headroom], played at
-  /// [rate]; the lowest if it carries none. Null if [current] is the lowest
-  /// already, or not one of [offered].
+  /// [rate]; the lowest if it carries none. With [kbps] not known, the one
+  /// below [current]: straight to the lowest was four steps down for a
+  /// start that took ten seconds. Null if [current] is the lowest already,
+  /// or not one of [offered].
   int? lowerFrom(
     List<({int quality, int bandwidth})> offered,
     int current, {
@@ -112,12 +128,11 @@ class RipperLinkSpeed {
     final at = offered.indexWhere((stream) => stream.quality == current);
     if (at < 0 || at == offered.length - 1) return null;
     final times = rate > 1 ? rate : 1.0;
-    if (kbps != null && kbps > 0) {
-      for (final stream in offered.skip(at + 1)) {
-        if (stream.bandwidth > 0 &&
-            stream.bandwidth * times * headroom <= kbps * 1000) {
-          return stream.quality;
-        }
+    if (kbps == null || kbps <= 0) return offered[at + 1].quality;
+    for (final stream in offered.skip(at + 1)) {
+      if (stream.bandwidth > 0 &&
+          stream.bandwidth * times * headroom <= kbps * 1000) {
+        return stream.quality;
       }
     }
     return offered.last.quality;

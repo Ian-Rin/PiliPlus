@@ -3030,6 +3030,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         run = 0;
         played = true;
         FlightMode.notePlayed();
+        FlightMode.playingNow();
         return;
       }
       run++;
@@ -3164,10 +3165,14 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   /// after it, and that was what made the mode hard to bear.
   /// 弱网模式 went on while a video plays (VideoDetailController.flightJoin).
   void flightWatchNow() {
-    if (_videoPlayerController case final player?) _watchFlightPicture(player);
+    if (_videoPlayerController case final player?) {
+      _watchFlightPicture(player, started: true);
+    }
   }
 
-  void _watchFlightPicture(Player player) {
+  /// [started]: the video has played already, and none of its waiting is
+  /// a start's.
+  void _watchFlightPicture(Player player, {bool started = false}) {
     _flightWatch?.cancel();
     _flightWatch = null;
     // Of the video before, or of this one before it was opened again.
@@ -3198,6 +3203,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       // The viewer's to answer first.
       if (_flightAsking) return;
       final waiting = player.state.playing && player.state.buffering;
+      if (player.state.playing && !waiting) started = true;
+      // A start's own wait is not the quality's (FlightMode.startGrace).
+      final grace = started ? 0 : FlightMode.startGrace;
       // Waiting with nothing arriving at all: the link is gone, and the
       // sound would not come through it either. Not held against the
       // picture, which the link may well carry when it is back.
@@ -3211,7 +3219,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       // First a lower quality, where the video is on one above its lowest
       // that the viewer did not pick: opened again there, and watched from
       // nothing.
-      if (_flightWaited >= FlightMode.lowerWait && !_flightLowerAsked) {
+      if (_flightWaited >= FlightMode.lowerWait + grace &&
+          !_flightLowerAsked) {
         _flightLowerAsked = true;
         final lowered = onFlightLower?.call(_lastGoodPosition);
         if (lowered != null) {
@@ -3229,7 +3238,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           return;
         }
       }
-      if (_flightWaited >= FlightMode.pictureWait && FlightMode.mayAsk) {
+      if (_flightWaited >= FlightMode.pictureWait + grace &&
+          FlightMode.mayAsk) {
         _askAboutPicture(player, source);
       }
     });
