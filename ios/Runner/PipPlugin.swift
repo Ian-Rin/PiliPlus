@@ -135,7 +135,15 @@ private final class PipSession: NSObject {
   private var controller: AVPictureInPictureController!
   private var possibleObservation: NSKeyValueObservation?
   private var observers: [NSObjectProtocol] = []
-  private var enteredBackground = false
+  /// Runs `reconcile()` while PiP is active.
+  private var reconcileTimer: Timer?
+  /// When PiP had started, nil before.
+  private var startedAt: CFTimeInterval?
+  /// The app's own scene has been in the background since PiP started.
+  private var wasAway = false
+  /// Started by `start()` and the app has not left yet.
+  private var leaving = false
+  private var leaveTries = 0
 
   private var isPlaying = false
   private var isLive = false
@@ -193,33 +201,74 @@ private final class PipSession: NSObject {
       [weak self] _, _ in
       DispatchQueue.main.async { self?.startIfPending() }
     }
-    // The video is shown inline again once the app is back in the foreground.
-    // Starting PiP also posts foreground notifications, and stopping it is
-    // ignored until the scene is active, hence `didActivate` after background.
+    // The video is shown inline again once the app is back in the foreground,
+    // see `reconcile()`. The notifications only make it prompt.
     observers = [
-      NotificationCenter.default.addObserver(
-        forName: UIScene.didEnterBackgroundNotification,
-        object: nil,
-        queue: .main
-      ) { [weak self] _ in
-        // Also posted while active when PiP stops.
-        if UIApplication.shared.applicationState == .background {
-          self?.enteredBackground = true
+      UIScene.didEnterBackgroundNotification,
+      UIScene.didActivateNotification,
+    ].map { name in
+      NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) {
+        [weak self] _ in
+        self?.reconcile()
+      }
+    }
+  }
+
+  /// How long after its start PiP may share the screen with the app: the app
+  /// leaving after `start()`, or still on its way out.
+  private static let startGrace = 1.0
+
+  /// PiP and the inline video are not shown at once: PiP is stopped when the
+  /// app's own scene is active, and after `start()` the app leaves first.
+  ///
+  /// Decided from the scene's state for as long as PiP is active, not from
+  /// the order of scene notifications. Those are posted for the PiP window
+  /// too (foreground ones as it starts, background ones as it stops), and a
+  /// stop asked for before the scene is active is ignored: a flag set in the
+  /// background and used up by the first activation left the window over the
+  /// app whenever that one came early. Here the stop is asked for again
+  /// until PiP has stopped.
+  private func reconcile() {
+    guard isActive,
+      let scene = sourceView.window?.windowScene ?? Self.hostWindow()?.windowScene
+    else { return }
+    switch scene.activationState {
+    case .background:
+      wasAway = true
+      leaving = false
+    case .foregroundActive:
+      let settled = startedAt.map { CACurrentMediaTime() - $0 > Self.startGrace } ?? false
+      if wasAway || (settled && !leaving) {
+        stopForInline()
+      } else if settled {
+        // The app did not leave.
+        if leaveTries < 2 {
+          leaveTries += 1
+          Self.moveToBackground()
+        } else {
+          stopForInline()
         }
-      },
-      NotificationCenter.default.addObserver(
-        forName: UIScene.didActivateNotification,
-        object: nil,
-        queue: .main
-      ) { [weak self] _ in
-        guard let self, self.enteredBackground else { return }
-        self.enteredBackground = false
-        if self.controller.isPictureInPictureActive {
-          self.stopRequested = true
-          self.controller.stopPictureInPicture()
-        }
-      },
-    ]
+      }
+    default:
+      break
+    }
+  }
+
+  private func stopForInline() {
+    guard controller.isPictureInPictureActive else { return }
+    stopRequested = true
+    controller.stopPictureInPicture()
+  }
+
+  private func watch(_ on: Bool) {
+    reconcileTimer?.invalidate()
+    reconcileTimer = nil
+    guard on else { return }
+    let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+      self?.reconcile()
+    }
+    RunLoop.main.add(timer, forMode: .common)
+    reconcileTimer = timer
   }
 
   /// Places the (hidden) source layer where the player usually is, so the
@@ -298,6 +347,7 @@ private final class PipSession: NSObject {
 
   func invalidate() {
     pendingStart = false
+    watch(false)
     possibleObservation?.invalidate()
     observers.forEach(NotificationCenter.default.removeObserver)
     controller.delegate = nil
@@ -482,6 +532,12 @@ extension PipSession: AVPictureInPictureControllerDelegate {
     isActive = true
     stopRequested = false
     restoring = false
+    startedAt = nil
+    wasAway = false
+    leaving = backgroundOnStart
+    leaveTries = 0
+    watch(true)
+    reconcile()
     frameAvailable(force: true)
     sendEvent("onStateChanged", ["active": true])
   }
@@ -489,6 +545,7 @@ extension PipSession: AVPictureInPictureControllerDelegate {
   func pictureInPictureControllerDidStartPictureInPicture(
     _ pictureInPictureController: AVPictureInPictureController
   ) {
+    startedAt = CACurrentMediaTime()
     if backgroundOnStart {
       backgroundOnStart = false
       Self.moveToBackground()
@@ -501,6 +558,7 @@ extension PipSession: AVPictureInPictureControllerDelegate {
   ) {
     isActive = false
     backgroundOnStart = false
+    watch(false)
     sendEvent("onStateChanged", ["active": false, "error": error.localizedDescription])
     DispatchQueue.main.async { [weak self] in self?.onStop?() }
   }
@@ -518,6 +576,7 @@ extension PipSession: AVPictureInPictureControllerDelegate {
     _ pictureInPictureController: AVPictureInPictureController
   ) {
     isActive = false
+    watch(false)
     // Neither restored nor stopped by the app: closed from the PiP window.
     let closed = !restoring && !stopRequested
     stopRequested = false
