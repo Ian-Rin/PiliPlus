@@ -205,13 +205,70 @@ class BtrRangeProxy {
       _timingClock.elapsedMilliseconds,
     );
     _timings.add(timing);
-    return inner(url, request).then((response) {
-      timing.answeredAt = _timingClock.elapsedMilliseconds;
-      return response.withBody(
-        _TimedBody(response.body, timing, _timingClock),
-      );
-    });
+    return inner(url, request).then(
+      (response) {
+        timing
+          ..answeredAt = _timingClock.elapsedMilliseconds
+          ..status = response.status;
+        return response.withBody(
+          _TimedBody(response.body, timing, _timingClock),
+        );
+      },
+      onError: (Object error, StackTrace stack) {
+        timing.fail(error, _timingClock.elapsedMilliseconds);
+        Error.throwWithStackTrace(error, stack);
+      },
+    );
   };
+
+  /// A head that took this long is noted with its requests.
+  static const _slowHeadMs = 1000;
+
+  /// One note on the requests for [track]'s head, asked for at [askedAt]
+  /// with [from] requests timed before it: which nodes were asked, when,
+  /// and what each had done by now. A start's log showed both heads 3.7 s
+  /// after they were asked for, every request after them answered within
+  /// 0.13 s, and nothing told what the heads had waited on: a node that
+  /// did not answer, nodes that failed one round after the other, or a
+  /// request that went out late.
+  void _traceHead(_Track track, int askedAt, int from, {required bool got}) {
+    final trace = onTrace;
+    if (trace == null) return;
+    final now = _timingClock.elapsedMilliseconds;
+    if (got && now - askedAt < _slowHeadMs) return;
+    final made = [
+      for (final t in _timings.skip(from))
+        if (t.start == 0 &&
+            t.end == _probeBytes - 1 &&
+            // A relay's address ends in a name of its own.
+            (t.file == track.file ||
+                !_tracks.values.any((other) => other.file == t.file)))
+          t,
+    ];
+    String did(_Timing t) {
+      final sent = '${t.host} 第 ${t.sentAt - askedAt}ms 发出，';
+      if (t.failedAt case final at?) {
+        final error = t.error;
+        final why = error is RipperError ? error.message : '$error';
+        return '$sent${at - t.sentAt}ms 后断了'
+            '（${why.length > 60 ? '${why.substring(0, 60)}…' : why}）';
+      }
+      final answered = t.answeredAt;
+      if (answered == null) return '$sent${now - t.sentAt}ms 没有回应';
+      return '$sent${answered - t.sentAt}ms 回应'
+          '${t.status == 206 || t.status == 200 ? '' : ' ${t.status}'}，'
+          '${switch (t.doneAt) {
+            final at? => '${at - t.sentAt}ms 下完',
+            null => '没下完',
+          }}';
+    }
+
+    trace(
+      '${track.kind} 开头${got ? '' : '没取到，'}用了 ${now - askedAt}ms，'
+      '请求 ${made.length} 个'
+      '${made.isEmpty ? '' : '：${made.take(8).map(did).join('；')}'}',
+    );
+  }
 
   /// One note on the requests that made [window], [track]'s first: a start
   /// showed a megabyte take two seconds and more with every connection
@@ -1172,11 +1229,22 @@ class BtrRangeProxy {
     RipperAbortSignal signal, {
     required bool fromStart,
   }) async {
-    final result = await _downloader.downloadRange(
-      RipperPiece(0, 0, fromStart ? _probeBytes - 1 : 0),
-      track.resolver,
-      RipperRangeOptions(signal: signal, kind: 'meta'),
-    );
+    final askedAt = _timingClock.elapsedMilliseconds;
+    final timed = _timings.length;
+    final RipperRangeResult result;
+    try {
+      result = await _downloader.downloadRange(
+        RipperPiece(0, 0, fromStart ? _probeBytes - 1 : 0),
+        track.resolver,
+        RipperRangeOptions(signal: signal, kind: 'meta'),
+      );
+    } catch (_) {
+      if (fromStart && !signal.aborted) {
+        _traceHead(track, askedAt, timed, got: false);
+      }
+      rethrow;
+    }
+    if (fromStart) _traceHead(track, askedAt, timed, got: true);
     final total = result.total;
     if (total == null) throw RipperError('CDN 没有给出文件长度');
     if (track.total != null && total != track.total) store?.drop(track.file);
@@ -1570,11 +1638,22 @@ class _Timing {
   final int end;
   final int sentAt;
 
-  /// When the answer's headers came; null while none has.
+  /// When the answer's headers came, and its status; null while none has.
   int? answeredAt;
+  int? status;
 
   /// When the body ended; null if it has not, or was given up.
   int? doneAt;
+
+  /// When it failed or was cut off, and with what; null if it has not.
+  int? failedAt;
+  Object? error;
+
+  void fail(Object error, int at) {
+    if (doneAt != null || failedAt != null) return;
+    failedAt = at;
+    this.error = error;
+  }
 }
 
 class _TimedBody implements RipperBodyReader {
@@ -1586,7 +1665,13 @@ class _TimedBody implements RipperBodyReader {
 
   @override
   Future<Uint8List?> read() async {
-    final chunk = await _inner.read();
+    final Uint8List? chunk;
+    try {
+      chunk = await _inner.read();
+    } catch (error) {
+      _timing.fail(error, _clock.elapsedMilliseconds);
+      rethrow;
+    }
     if (chunk == null) _timing.doneAt ??= _clock.elapsedMilliseconds;
     return chunk;
   }

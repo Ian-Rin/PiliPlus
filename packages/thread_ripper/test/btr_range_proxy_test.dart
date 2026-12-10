@@ -75,6 +75,9 @@ void main() {
           if (request.uri.path == '/lag' || request.uri.path == '/headlag') {
             lagArrivals.add((start, clock.elapsedMilliseconds));
           }
+          if (request.uri.path == '/headwait' && start == 0) {
+            await Future<void>.delayed(const Duration(milliseconds: 1200));
+          }
           if (request.uri.path == '/forbidden') {
             response.statusCode = 403;
             await response.close();
@@ -1048,7 +1051,9 @@ void main() {
         ),
         isFalse,
       );
-      final dead = proxy.registerCandidates([endpoint('/forbidden')], lazy: true);
+      final dead = proxy.registerCandidates([
+        endpoint('/forbidden'),
+      ], lazy: true);
       expect(
         await proxy.prepareSwitch(
           dead,
@@ -1185,6 +1190,36 @@ void main() {
       ),
     );
     expect(notes.any((note) => note.contains('127.0.0.1')), isFalse);
+  });
+
+  // A phone's log had both heads 3.7 s after they were asked for and
+  // nothing on why: a head that takes a second or more says what each of
+  // its requests did.
+  test('onTrace says what a slow head\'s requests did', () async {
+    proxy.close();
+    proxy = BtrRangeProxy(concurrency: 4, userAgent: 'test');
+    await proxy.start();
+    final notes = <String>[];
+    proxy.onTrace = notes.add;
+    final url = proxy.registerCandidates([
+      endpoint('/forbidden'),
+      endpoint('/headwait'),
+    ]);
+    expect((await fetch(url)).$2, source);
+    final head = notes.indexWhere((note) => note.startsWith('video 开头用了'));
+    expect(head, greaterThanOrEqualTo(0), reason: '$notes');
+    // Before the note that it is in.
+    expect(notes[head + 1], 'video 开头已取到');
+    expect(
+      notes[head],
+      matches(
+        RegExp(
+          r'^video 开头用了 1\d{3}ms，请求 2 个：'
+          r'127\.0\.0\.1 第 \d+ms 发出，\d+ms 回应 403，没下完；'
+          r'127\.0\.0\.1 第 1\d\dms 发出，1\d{3}ms 回应，(\d+ms 下完|没下完)$',
+        ),
+      ),
+    );
   });
 
   // The app chooses a video's first quality by what the connection did for

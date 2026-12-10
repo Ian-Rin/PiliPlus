@@ -127,6 +127,8 @@ class LiveRoomController extends GetxController
     if (videoUrl == null) {
       return null;
     }
+    // At every opening: the player forgets it as it is put away.
+    plPlayerController.onLiveNotOpened = lineNotOpened;
     return plPlayerController.setDataSource(
       NetworkSource(videoSource: videoUrl!, audioSource: null),
       isLive: true,
@@ -246,6 +248,48 @@ class LiveRoomController extends GetxController
         }
       } catch (_) {}
     }
+  }
+
+  /// How many of the addresses given did not open one after the other,
+  /// and when the last did not.
+  int _linesNotOpened = 0;
+  DateTime _lineNotOpenedAt = DateTime(0);
+
+  /// The player could not open the room's address ([failed] is mpv's
+  /// line, the address in it): the next of the addresses Bilibili gave
+  /// (the 线路 of the menu) is opened, each of them once. The node gone to;
+  /// '' if [failed] is an address the room has left already; null if
+  /// there is no other, or all were tried (the player then opens the same
+  /// one again after a while, as before). Not with a node set by hand
+  /// (直播 CDN), which every line would go to.
+  String? lineNotOpened(String failed) {
+    final current = Uri.tryParse(videoUrl ?? '');
+    if (current == null || isClosed) return null;
+    if (!failed.contains('${current.host}${current.path}')) return '';
+    if (VideoUtils.liveCdnUrl != null) return null;
+    final lines = stream
+        .getOrFirst(streamIndex)
+        .format
+        .getOrFirst(formatIndex)
+        .codec
+        .getOrFirst(codecIndex)
+        .urlInfo;
+    final now = DateTime.now();
+    // One that played in between starts the count again.
+    if (now.difference(_lineNotOpenedAt) > const Duration(seconds: 30)) {
+      _linesNotOpened = 0;
+    }
+    _lineNotOpenedAt = now;
+    if (lines.length < 2 || ++_linesNotOpened >= lines.length) return null;
+    final next = (liveUrlIndex + 1) % lines.length;
+    SmartDialog.showToast('线路 ${liveUrlIndex + 1} 连不上，换到线路 ${next + 1}');
+    initLiveUrl(
+      streamIndex: streamIndex,
+      formatIndex: formatIndex,
+      codecIndex: codecIndex,
+      liveUrlIndex: next,
+    );
+    return Uri.tryParse(lines[next].host)?.host ?? lines[next].host;
   }
 
   Future<void>? initLiveUrl({

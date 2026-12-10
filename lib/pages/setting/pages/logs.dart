@@ -73,9 +73,26 @@ class _LogsPageState extends State<LogsPage> {
     }
   }
 
-  void copyLogs() {
+  /// The newest [most] entries (all of them without), each in short
+  /// ([_brief]), under the device's and the app's description once: every
+  /// entry repeated those twenty lines, and a few entries were too long to
+  /// paste.
+  void copyLogs([int? most]) {
+    final info = switch (_deviceInfo?.item) {
+      final info? => Report(
+        '',
+        null,
+        DateTime(1970),
+        info.$1,
+        info.$2,
+        info.$3,
+        null,
+      ).formatInfo(),
+      null => '',
+    };
+    final entries = most == null ? logsContent : logsContent.take(most);
     Utils.copyText(
-      '```\n${logsContent.join('\n\n')}```',
+      '```\n$info${entries.map((e) => _brief(e.item)).join('\n')}```',
       needToast: false,
     );
     if (mounted) {
@@ -140,8 +157,12 @@ class _LogsPageState extends State<LogsPage> {
                 child: Text('${enableLog ? '关闭' : '开启'}日志'),
               ),
               PopupMenuItem(
+                onTap: () => copyLogs(10),
+                child: const Text('复制最近 10 条'),
+              ),
+              PopupMenuItem(
                 onTap: copyLogs,
-                child: const Text('复制日志'),
+                child: const Text('复制全部日志'),
               ),
               PopupMenuItem(
                 onTap: () =>
@@ -348,7 +369,10 @@ class _ReportCard extends StatelessWidget {
             iconSize: 22,
             tooltip: '复制',
             onPressed: () {
-              Utils.copyText('```\n$report```', needToast: false);
+              Utils.copyText(
+                '```\n${_brief(report.item)}```',
+                needToast: false,
+              );
               ScaffoldMessenger.of(context).showSnackBar(
                 SnackBar(
                   content: Text('已将 $dateTime 复制至剪贴板'),
@@ -440,6 +464,21 @@ class _ReportCard extends StatelessWidget {
       ],
     ]);
   }
+}
+
+/// [report] as it is copied: when and on which build, what, and the stack
+/// where there is one. Not the device's and the app's description, which
+/// the card on top copies.
+String _brief(Report report) {
+  final build = report.applicationParameters['buildNumber'];
+  final stack = PrettyLogPrinter.formatStackString(
+    report.stackTrace?.toString(),
+    -1,
+  );
+  return '------- ${DateFormatUtils.longFormatDs.format(report.dateTime)}'
+      '${build == null ? '' : '（$build）'} -------\n'
+      '${report.error}\n'
+      '${stack == null || stack.isEmpty ? '' : '${stack.join('\n')}\n'}';
 }
 
 Widget _card(List<Widget> contents) {

@@ -2037,6 +2037,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   }) async {
     try {
       _processing = true;
+      // What was to be opened again is not what is opened now.
+      _liveReopen?.cancel();
+      _liveReopen = null;
       final trace = _startup = _StartupTrace();
       final now = DateTime.now();
       _beforeOpen.sort((a, b) => a.$1.compareTo(b.$1));
@@ -3219,6 +3222,42 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   /// has come to carry.
   void Function()? onFlightSpeed;
 
+  /// Set by the live room (LiveRoomController.lineNotOpened): mpv could not
+  /// open the room's address ([failed] is what mpv said, the address in
+  /// it), and the room opens the next of the addresses it was given. The
+  /// node it went to, for the log; '' for an address the room has left
+  /// already; null if there is no other to go to.
+  String? Function(String failed)? onLiveNotOpened;
+
+  /// The same address opened again three seconds after it broke off or
+  /// did not open ([onLiveNotOpened] had no other).
+  Timer? _liveReopen;
+
+  /// A live room's address did not open (mpv's [failed]): the room's next
+  /// one at once, where it has one. A phone's log had a room's first node
+  /// end the connection as it was opened; the same node was asked again
+  /// three seconds later, the room black meanwhile, with the other nodes
+  /// Bilibili had given beside it.
+  bool _liveNextLine(String failed) {
+    final before = _startup;
+    final next = onLiveNotOpened?.call(failed);
+    if (next == null) return false;
+    _liveReopen?.cancel();
+    _liveReopen = null;
+    // The new address's log counts from the first one, and says of this.
+    final trace = _startup;
+    if (next.isNotEmpty && trace != null && !identical(trace, before)) {
+      if (before != null && !before.done) {
+        trace.earlier(
+          before._startedAt.subtract(Duration(milliseconds: before.before)),
+          '进入直播间',
+        );
+      }
+      trace.earlier(DateTime.now(), '线路没打开，换到 $next');
+    }
+    return true;
+  }
+
   /// The viewer is being asked about the picture ([_askAboutPicture]).
   bool _flightAsking = false;
 
@@ -4398,11 +4437,18 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           return;
         }
         if (isLive) {
-          if (event.startsWith('tcp: ffurl_read returned ') ||
-              event.startsWith("Failed to open https://") ||
+          final notOpened = event.startsWith("Failed to open https://");
+          if (notOpened ||
+              event.startsWith('tcp: ffurl_read returned ') ||
               event.startsWith("Can not open external file https://")) {
+            // The address did not open: the room's next one, at once.
+            if (notOpened && _liveNextLine(event)) return;
             if (!_reopenLive(player)) {
-              Timer(const Duration(milliseconds: 3000), refreshPlayer);
+              // mpv says one failure in two lines: one reopening for both.
+              _liveReopen ??= Timer(const Duration(milliseconds: 3000), () {
+                _liveReopen = null;
+                if (identical(_videoPlayerController, player)) refreshPlayer();
+              });
             }
           }
           return;
@@ -5389,9 +5435,12 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     onReopenHere = null;
     onFlightLower = null;
     onFlightSpeed = null;
+    onLiveNotOpened = null;
     FlightAsk.dismiss();
     _liveRetry?.cancel();
     _liveRetry = null;
+    _liveReopen?.cancel();
+    _liveReopen = null;
     _linkWatch?.cancel();
     _linkWatch = null;
     dmState.clear();
