@@ -128,6 +128,17 @@ class RipperQualityWatch {
     return _change(to.quality, now);
   }
 
+  /// The quality was lowered to [quality] by what this is not told of
+  /// (playback stood still for long, with no speed to say why): taken as a
+  /// lowering of its own, a raise just made included.
+  void lowered(int quality, DateTime now) {
+    final raised = _raisedAt;
+    if (raised != null && now.difference(raised) < _raiseTested) {
+      _noRaiseUntil = now.add(upRest);
+    }
+    _change(quality, now);
+  }
+
   void _dropGood() {
     _goodSince = null;
     _goodCount = 0;

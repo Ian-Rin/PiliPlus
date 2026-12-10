@@ -1795,6 +1795,11 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
       return false;
     }
+    // 弱网模式's count of the seconds playback has waited
+    // ([_watchFlightPicture]) was the quality before's: the one it changes
+    // to starts from nothing, or one change is followed by a second.
+    _flightWaited = 0;
+    _flightLowerAsked = false;
     bool current() =>
         identical(_videoPlayerController, player) &&
         identical(_ripperProxy, proxy) &&
@@ -2376,8 +2381,13 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           );
         }
         // And for the quality of the video playing (the page's).
-        onFlightSpeed?.call();
+        if (FlightMode.ownQuality) onFlightSpeed?.call();
       }
+      // On by itself, the quality is the ordinary watch's, below.
+      if (FlightMode.ownQuality) return;
+      if (sustained && DateTime.now().isBefore(_speedQuietUntil)) return;
+      RipperSpeed.note(kbps, sustained: sustained);
+      onRipperSpeed?.call(kbps, sustained: sustained);
       return;
     }
     if (sustained && DateTime.now().isBefore(_speedQuietUntil)) return;

@@ -133,6 +133,29 @@ void main() {
     expect(watch.speed(9000, sustained: false, now: at(650)), 80);
   });
 
+  test('lowered from outside: it goes on from there, a minute on', () {
+    final watch = RipperQualityWatch(offered: offered, current: 80)
+      ..lowered(64, at(0));
+    expect(watch.current, 64);
+    // 6.5 Mbit/s carries 1080P (4 * 1.5), but not within the minute.
+    expect(watch.speed(6500, sustained: false, now: at(10)), isNull);
+    expect(watch.speed(6500, sustained: false, now: at(40)), isNull);
+    expect(watch.speed(6500, sustained: false, now: at(61)), 80);
+  });
+
+  test('lowered from outside right after a raise: no raise for ten minutes', () {
+    final watch = RipperQualityWatch(offered: offered, current: 64);
+    expect(watch.speed(6500, sustained: false, now: at(0)), isNull);
+    expect(watch.speed(6500, sustained: false, now: at(21)), 80);
+    watch.lowered(64, at(60));
+    for (var t = 130; t < 600; t += 30) {
+      expect(watch.speed(6500, sustained: false, now: at(t)), isNull);
+    }
+    // Ten minutes after the lowering.
+    expect(watch.speed(6500, sustained: false, now: at(659)), isNull);
+    expect(watch.speed(6500, sustained: false, now: at(661)), 80);
+  });
+
   test('a stream that states no bitrate: nothing to go by', () {
     const unknown = [
       (quality: 80, bandwidth: 0),

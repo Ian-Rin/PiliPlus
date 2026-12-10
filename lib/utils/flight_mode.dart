@@ -32,9 +32,11 @@ import 'package:thread_ripper/weak_link.dart';
 /// - It plays through the thread-ripper proxy with a slow link's timings
 ///   (BtrRangeProxy.slowLink): few connections, nothing asked for twice,
 ///   long timeouts, and a link that is gone waited out, not given up.
-/// - The player keeps ten minutes ahead, five where the mode is on by
+/// - The player keeps ten minutes ahead, two where the mode is on by
 ///   itself ([bufferSeconds], Pref.initBuffer), and takes a few seconds
 ///   more before it plays on after it ran dry.
+/// - On by itself, the quality is not this mode's but the app's ordinary
+///   watch's, quick both ways ([ownQuality]).
 /// - A picture that keeps playback waiting on its lowest quality
 ///   ([pictureWait]) is the viewer's to give up: they are asked, and the
 ///   video plays its sound alone (8 KiB/s) only if they say so, this video
@@ -53,6 +55,21 @@ abstract final class FlightMode {
   /// On because the viewer set it. What the mode leaves out of a page (the
   /// related videos, the seek preview's pictures) is left out only then.
   static bool get setByHand => Pref.flightModeSet;
+
+  /// Whether a video's quality is this mode's to decide ([pick],
+  /// [lowerFrom], the raise as it plays): where the viewer set the mode,
+  /// and where the quality is not to follow the link at all.
+  ///
+  /// On by itself, it is the app's ordinary watch that decides
+  /// (RipperQualityWatch: down within seconds, up after twenty), with two
+  /// minutes downloaded ahead and not ten. The two do not go together:
+  /// mpv drops what it has downloaded at every change of quality, so
+  /// minutes ahead allow a change every few minutes, and a change every
+  /// minute allows little ahead. A flight's link is gone for minutes and
+  /// needs the first; a train's is gone for seconds and changes its speed
+  /// all the time, and is better served by the second, which is also what
+  /// Bilibili's own player does.
+  static bool get ownQuality => on && (setByHand || !Pref.flightRaiseQuality);
 
   // -------------------------------------------------------------------
   // On and off by itself.
@@ -309,8 +326,8 @@ abstract final class FlightMode {
 
   /// How far ahead the player downloads, in seconds: ten minutes at least
   /// where the viewer set the mode (a flight's link is gone for minutes),
-  /// [autoBufferSeconds] where it switched itself on; more after a longer
-  /// outage (RipperLinkTuner.bufferSecondsFrom).
+  /// [autoBufferSeconds] where it switched itself on ([ownQuality]); more
+  /// after a longer outage (RipperLinkTuner.bufferSecondsFrom).
   static int get bufferSeconds {
     final least = setByHand
         ? RipperLinkTuner.leastBufferSeconds
@@ -321,9 +338,10 @@ abstract final class FlightMode {
   /// On by itself it is most often a phone's own data on a train: the
   /// link is gone for 1 to 10 s at a failed handover, every 43 to 83 s at
   /// 350 and 300 km/h (Wang et al., MobiCom 2019; Ni et al., NSDI 2023),
-  /// and what is downloaded ahead of a video then left is paid for. Five
-  /// minutes; a tunnel that took longer makes it more.
-  static const autoBufferSeconds = 300;
+  /// and what is downloaded ahead of a video then left is paid for, as is
+  /// what every change of quality throws away. Two minutes; a tunnel that
+  /// took longer makes it more.
+  static const autoBufferSeconds = 120;
 
   /// What a video playing is to have downloaded ahead before its quality
   /// is raised: the raise throws it away.

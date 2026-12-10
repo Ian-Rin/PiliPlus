@@ -989,9 +989,9 @@ class VideoDetailController extends GetxController
     int want, {
     int? forCid,
   }) {
-    // 弱网模式: by what its own account of the link says (FlightMode),
-    // not by the speed measured elsewhere.
-    if (FlightMode.on && videos.isNotEmpty) {
+    // 弱网模式 as the viewer set it: by what its own account of the link
+    // says (FlightMode), not by the speed measured elsewhere.
+    if (FlightMode.ownQuality && videos.isNotEmpty) {
       return _flightQuality(videos, response, want, forCid);
     }
     if (!Pref.threadRipperStartQuality || videos.isEmpty) return want;
@@ -1093,10 +1093,7 @@ class VideoDetailController extends GetxController
     _flightChangedAt = null;
     _flightLoweredAt = null;
     FlightMode.playing(stream.id);
-    _flightLater = FlightMode.on || videos.isEmpty
-        ? null
-        : (videos: videos, response: response, want: want);
-    if (!FlightMode.on || videos.isEmpty) return;
+    if (!FlightMode.ownQuality || videos.isEmpty) return;
     final offered = _flightOffered(videos, response, want);
     if (offered == null ||
         offered.length < 2 ||
@@ -1133,32 +1130,12 @@ class VideoDetailController extends GetxController
     }
   }
 
-  /// What a video started outside 弱网模式 has, for [flightJoin].
-  ({List<VideoItem> videos, PlayUrlModel response, int want})? _flightLater;
-
-  /// 弱网模式 went on by itself while this video plays: it is watched from
-  /// here on as one the mode started, at the quality it has, which is
-  /// lowered where playback goes on waiting ([flightLower]) and raised
-  /// again where the link carries it ([onFlightSpeed]). It is not opened
-  /// again for it now: what switched the mode on may be the app's
-  /// requests alone, with the video playing well from what it has.
+  /// 弱网模式 went on by itself while this video plays. Its quality stays
+  /// the ordinary watch's ([onRipperSpeed]); from here on it is lowered as
+  /// well where playback stands still for long ([flightLower]), which a
+  /// link too slow to be measured does without a word to the watch.
   void flightJoin() {
-    final later = _flightLater;
-    _flightLater = null;
-    if (later == null || _flightAuto != null || isFileSource || !FlightMode.on) {
-      return;
-    }
-    final current = currentVideoQa.value?.code;
-    final offered = _flightOffered(later.videos, later.response, later.want);
-    // Not among them: picked by hand, above the quality set.
-    if (current == null ||
-        offered == null ||
-        offered.length < 2 ||
-        !offered.any((offer) => offer.quality == current)) {
-      return;
-    }
-    _flightStreams = offered;
-    _flightAuto = current;
+    if (isFileSource || !FlightMode.on) return;
     plPlayerController.flightWatchNow();
   }
 
@@ -1243,13 +1220,18 @@ class VideoDetailController extends GetxController
   /// and to; null if nothing was done: it is on its lowest, or the viewer
   /// picked its quality by hand.
   String? flightLower(Duration position) {
-    final auto = _flightAuto;
-    final offered = _flightStreams;
-    if (auto == null || offered == null || isFileSource || isQuerying) {
-      return null;
-    }
+    if (isFileSource || isQuerying) return null;
+    // On by itself the quality is the ordinary watch's: lowered through
+    // it, so that it goes on from the quality this leaves.
+    final watch = FlightMode.ownQuality ? null : _qualityWatch;
+    if (watch != null && !Pref.threadRipperLiveQuality) return null;
+    final auto = watch?.current ?? _flightAuto;
+    final offered = watch?.offered ?? _flightStreams;
+    if (auto == null || offered == null) return null;
+    // Not the quality it was put on: picked by hand, and left at that.
     if (currentVideoQa.value?.code != auto) {
       _flightAuto = null;
+      if (watch != null) _qualityWatch = null;
       return null;
     }
     final now = DateTime.now();
@@ -1271,7 +1253,11 @@ class VideoDetailController extends GetxController
     }
     FlightMode.lowered();
     FlightMode.playing(to);
-    _flightAuto = to;
+    if (watch != null) {
+      watch.lowered(to, now);
+    } else {
+      _flightAuto = to;
+    }
     _flightChangedAt = now;
     _flightLoweredAt = now;
     _flightPick = (cid: cid.value, quality: to, at: now);
@@ -1726,7 +1712,7 @@ class VideoDetailController extends GetxController
           cacheVideoQa,
           forCid: cid.value,
         );
-        if (wantQa != cacheVideoQa && !FlightMode.on) {
+        if (wantQa != cacheVideoQa && !FlightMode.ownQuality) {
           _sayStartQuality(video, cacheVideoQa, wantQa);
         }
       }
@@ -1751,9 +1737,9 @@ class VideoDetailController extends GetxController
       // A new video: watched from the quality it starts on, up to the one
       // set. Opened again, the watch it has goes on.
       if (!fromReset) {
-        // Not in 弱网模式, which watches the video by its own account of
-        // the link ([_noteFlightStart]).
-        final offered = FlightMode.on
+        // Not in 弱网模式 as the viewer set it, which watches the video
+        // by its own account of the link ([_noteFlightStart]).
+        final offered = FlightMode.ownQuality
             ? null
             : _offeredStreams(video, response, cacheVideoQa);
         _qualityWatch =

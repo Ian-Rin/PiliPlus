@@ -47,7 +47,10 @@ List<SettingsModel> get playSettings => [
   // FlightMode.auto.
   const SwitchModel(
     title: '弱网模式：网络差时自动开关',
-    subtitle: '播放老是转圈、请求老是失败时自动打开，网络稳定十分钟后自动关闭',
+    subtitle:
+        '播放老是转圈、请求老是失败时自动打开，网络稳定十分钟后自动关闭。'
+        '自动打开时缓冲两分钟、画质随网速很快地升降（适合高铁这类一会儿好一会儿差的网络）；'
+        '手动打开是缓冲十分钟以上、画质换得慢（适合飞机这类一断几分钟的网络）',
     leading: Icon(Icons.auto_mode_outlined),
     setKey: SettingBoxKey.flightAuto,
     defaultVal: true,
@@ -70,7 +73,7 @@ List<SettingsModel> get playSettings => [
     subtitle:
         '按实际测到的情况调：首字节慢就把超时放长、快就收短；'
         '断网久了就多缓冲（最多二十分钟）；轮流试 2、4、6 条连接，用最快的。'
-        '关掉就用固定值（超时 15 秒、4 条连接、缓冲十分钟，自动打开时五分钟）',
+        '关掉就用固定值（超时 15 秒、4 条连接、缓冲十分钟，自动打开时两分钟）',
     leading: Icon(Icons.tune_outlined),
     setKey: SettingBoxKey.flightAutoTune,
     defaultVal: true,
