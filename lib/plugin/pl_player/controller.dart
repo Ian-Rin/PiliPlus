@@ -3128,19 +3128,24 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   /// A live stream comes at the speed it is made and no faster: nothing of
   /// it can be had ahead. What can be had is a distance to its edge. The
-  /// player gathers ten seconds before it starts and again whenever it ran
-  /// dry (it started at once and played on after one, so that every gap in
-  /// the link stopped the picture), and what it holds may grow to a minute
-  /// (the setting that limits it is for a short delay, which is not what
-  /// is wanted here). A read that gets nothing for twenty seconds fails
-  /// (mpv's own patience is a minute) and the room is opened again
-  /// ([_reopenLive]).
+  /// player gathers ten seconds whenever it ran dry (it played on after
+  /// one, so that every gap in the link stopped the picture), and what it
+  /// holds may grow to a minute (the setting that limits it is for a short
+  /// delay, which is not what is wanted here). A read that gets nothing for
+  /// twenty seconds fails (mpv's own patience is a minute) and the room is
+  /// opened again ([_reopenLive]).
+  ///
+  /// It starts at once. It gathered the ten seconds before it started too
+  /// (cache-pause-initial), and they come no faster than they are made:
+  /// every room opened on a black picture for most of ten seconds, on a
+  /// link with no gap in it as well. The distance is now paid for at the
+  /// first gap, by the rooms that have one.
   static const _flightLiveBuffer = {
     'cache': 'yes',
     'cache-secs': '60',
     'demuxer-hysteresis-secs': '0',
     'cache-pause': 'yes',
-    'cache-pause-initial': 'yes',
+    'cache-pause-initial': 'no',
     'cache-pause-wait': '10',
     'network-timeout': '20',
   };
