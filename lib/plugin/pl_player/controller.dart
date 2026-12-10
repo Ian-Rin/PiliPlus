@@ -77,6 +77,7 @@ import 'package:thread_ripper/auto_concurrency.dart';
 import 'package:thread_ripper/btr/range_proxy.dart';
 import 'package:thread_ripper/cdn_resolver.dart';
 import 'package:thread_ripper/flight_record.dart';
+import 'package:thread_ripper/pace.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:window_manager/window_manager.dart';
 
@@ -1800,6 +1801,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     // to starts from nothing, or one change is followed by a second.
     _flightWaited = 0;
     _flightLowerAsked = false;
+    // And what is ahead is dropped with it ([_setPace]).
+    _pace.changed();
     bool current() =>
         identical(_videoPlayerController, player) &&
         identical(_ripperProxy, proxy) &&
@@ -3019,10 +3022,14 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   void _watchLink(Player player) {
     _linkWatch?.cancel();
     _linkWatch = null;
+    _pace.changed();
+    _paceSet = null;
+    _cacheSpeed = null;
     final source = dataSource;
     if (source is! NetworkSource) return;
     var run = 0;
     var played = false;
+    var ticks = 0;
     _linkWatch = Timer.periodic(const Duration(seconds: 1), (timer) {
       if (!identical(_videoPlayerController, player) ||
           !identical(dataSource, source)) {
@@ -3036,9 +3043,13 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         run = 0;
         return;
       }
+      // What is ahead and what a dry spell gathers follow what playback
+      // does ([_setPace]): looked at every ten seconds.
+      if (++ticks % 10 == 0) _setPace(player);
       if (!state.buffering) {
         run = 0;
         played = true;
+        _pace.played();
         FlightMode.notePlayed();
         FlightMode.playingNow();
         return;
@@ -3047,9 +3058,56 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       final expected =
           !played ||
           DateTime.now().difference(_appMovedAt) < const Duration(seconds: 5);
+      if (run == 1 && !expected) _pace.stalled();
       final grace = isLive && FlightMode.on ? _linkGraceLive : _linkGrace;
       if (!expected || run > grace) FlightMode.noteWaited();
     });
+  }
+
+  // ---------------------------------------------------------------------
+  // 弱网模式 (FlightMode): what is downloaded ahead, and what is gathered
+  // after a dry spell, as the video plays.
+
+  /// Of the video playing ([_watchLink] tells it what playback does).
+  final _pace = RipperPace();
+  String? _paceSet;
+
+  /// The speed the cache was last sized for ([_cacheForSpeed]); null: the
+  /// one set.
+  double? _cacheSpeed;
+
+  /// How far ahead to download now, in steps of half a minute: more the
+  /// longer the video has held its quality (RipperPace.ahead).
+  int _aheadNow() {
+    final least = FlightMode.bufferSeconds;
+    if (!FlightMode.on || isLive) return least;
+    final ahead = _pace.ahead(
+      least: least,
+      most: FlightMode.mostBufferSeconds,
+    );
+    return least + (ahead - least) ~/ 30 * 30;
+  }
+
+  String _pauseWaitNow() => _pace.pauseWait.toStringAsFixed(1);
+
+  /// Both were set as the video was opened, for all of it: ten minutes
+  /// ahead for a quality that changes every minute is thrown away at every
+  /// change, and four seconds gathered on a link that runs dry every ten
+  /// plays four seconds at a time. Set again here when they have moved.
+  void _setPace(Player player) {
+    if (!FlightMode.on || isLive || dataSource is! NetworkSource) return;
+    final ahead = _aheadNow();
+    final wait = _pauseWaitNow();
+    final now = '$ahead/$wait';
+    if (now == _paceSet) return;
+    final first = _paceSet == null;
+    _paceSet = now;
+    // As it was opened: nothing to set.
+    if (first && ahead == FlightMode.bufferSeconds && wait == _flightPauseWait) {
+      return;
+    }
+    FlightLog.add('pace', {'ahead': ahead, 'wait': wait});
+    _cacheForSpeed(_cacheSpeed ?? _playbackSpeed.value);
   }
 
   // ---------------------------------------------------------------------
@@ -4479,15 +4537,17 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     final player = _videoPlayerController;
     final source = dataSource;
     if (player == null || isLive || source is FileSource) return;
+    _cacheSpeed = speed;
     final options = {
       ...Pref.initBuffer(
         speed,
         source is NetworkSource ? source.bitrate : null,
-        FlightMode.bufferSeconds,
+        _aheadNow(),
       ),
-      // 弱网模式's is longer than any of these (see [_createVideoController]).
+      // 弱网模式's is longer than any of these (see [_createVideoController]),
+      // and longer still while dry spells come in runs ([_setPace]).
       'cache-pause-wait': FlightMode.on
-          ? _flightPauseWait
+          ? _pauseWaitNow()
           : (speed > 1 ? (2 * speed).clamp(1.0, 6.0) : 1.0).toStringAsFixed(1),
     }..remove('cache');
     for (final MapEntry(:key, :value) in options.entries) {

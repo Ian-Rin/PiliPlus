@@ -335,6 +335,17 @@ abstract final class FlightMode {
     return tuner?.bufferSecondsFrom(least) ?? least;
   }
 
+  /// The most ahead, which what the player has grows to while a video
+  /// holds its quality (RipperPace.ahead, PlPlayerController): twenty
+  /// minutes where the viewer set the mode, ten where it is on by itself.
+  static int get mostBufferSeconds {
+    final most = setByHand
+        ? RipperLinkTuner.mostBufferSeconds
+        : RipperLinkTuner.leastBufferSeconds;
+    final least = bufferSeconds;
+    return most > least ? most : least;
+  }
+
   /// On by itself it is most often a phone's own data on a train: the
   /// link is gone for 1 to 10 s at a failed handover, every 43 to 83 s at
   /// 350 and 300 km/h (Wang et al., MobiCom 2019; Ni et al., NSDI 2023),
