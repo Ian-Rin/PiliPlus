@@ -74,6 +74,7 @@ import 'package:nativeapi/nativeapi.dart' as nativeapi show Size, Rectangle;
 import 'package:path/path.dart' as path;
 import 'package:screen_brightness_platform_interface/screen_brightness_platform_interface.dart';
 import 'package:thread_ripper/auto_concurrency.dart';
+import 'package:thread_ripper/btr/byte_store.dart';
 import 'package:thread_ripper/btr/range_proxy.dart';
 import 'package:thread_ripper/cdn_resolver.dart';
 import 'package:thread_ripper/flight_record.dart';
@@ -2255,6 +2256,10 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   /// where their bytes come from, and whether any are coming now.
   static final _keepProxies = <BtrRangeProxy>[];
 
+  /// What 弱网模式's proxies downloaded, kept from one of them to the next
+  /// (a quality gone back to, a file opened again; see byte_store.dart).
+  static final _byteStore = RipperByteStore();
+
   /// Starts keeping the nodes' connections open, or goes on doing so for
   /// another [_keepFor]. Nothing outside 弱网模式.
   static void keepCdn() {
@@ -2318,6 +2323,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   /// those set otherwise.
   BtrRangeProxy _newRipperProxy() {
     final flight = FlightMode.on;
+    // Out of the mode nothing is kept: a link that is not weak downloads
+    // it again sooner than the memory is worth.
+    if (!flight) _byteStore.clear();
     FlightExit.refresh();
     final inMainland = FlightExit.mainland == true;
     final proxy = BtrRangeProxy(
@@ -2336,6 +2344,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         userAgent: BrowserUa.pc,
         slowLink: flight,
         tuner: flight ? FlightMode.tuner : null,
+        store: flight ? _byteStore : null,
       )
       ..onGaveUp = _noteProxyGaveUp
       // What the connection does, for the quality the next video starts on.
@@ -3045,7 +3054,11 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       }
       // What is ahead and what a dry spell gathers follow what playback
       // does ([_setPace]): looked at every ten seconds.
-      if (++ticks % 10 == 0) _setPace(player);
+      if (++ticks % 10 == 0) {
+        _setPace(player);
+        // What the proxy keeps from before the playhead goes.
+        _ripperProxy?.played(state.position);
+      }
       if (!state.buffering) {
         run = 0;
         played = true;
@@ -3542,6 +3555,10 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   void _takeProxyStats(BtrRangeProxy? proxy) {
     if (proxy == null || !FlightLog.recording) return;
     try {
+      if (proxy.reusedBytes > 0) {
+        FlightLog.add('reuse', {'kib': proxy.reusedBytes ~/ 1024});
+        proxy.reusedBytes = 0;
+      }
       _gatherProxyStats(proxy.takeStats());
       _writeProxyStats();
     } catch (_) {}

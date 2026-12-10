@@ -14,6 +14,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:thread_ripper/auto_concurrency.dart';
+import 'package:thread_ripper/btr/byte_store.dart';
 import 'package:thread_ripper/btr/downloader.dart';
 import 'package:thread_ripper/btr/errors.dart';
 import 'package:thread_ripper/btr/fetch.dart';
@@ -50,6 +51,7 @@ class BtrRangeProxy {
     this.overseasStart = false,
     this.slowLink = false,
     this.tuner,
+    this.store,
     RipperFetch? fetch,
     HttpClient? client,
   }) : assert(!slowLink || autoConcurrency == null),
@@ -276,6 +278,31 @@ class BtrRangeProxy {
   /// size at a start, then as much as its connections bring in some
   /// seconds ([slowWindowBytes]). No automatic thread count with it.
   final bool slowLink;
+
+  /// What was downloaded is kept here too, and a request for bytes that
+  /// are in it gets them from it: it outlasts this proxy, so a file opened
+  /// again, or a quality gone back to, starts with what was downloaded for
+  /// it before (see byte_store.dart). Null: nothing is kept.
+  final RipperByteStore? store;
+
+  /// How much mpv was given from [store] and not downloaded again.
+  int reusedBytes = 0;
+
+  /// Playback is at [position]: what [store] keeps from before it goes (a
+  /// quarter of a minute is left, for a seek a little back).
+  void played(Duration position) {
+    final store = this.store;
+    if (store == null || _closed) return;
+    final from = position - const Duration(seconds: 15);
+    if (from <= Duration.zero) return;
+    for (final track in _tracks.values) {
+      // A head the request fetched for itself is in the store alone.
+      track.head ??= store.head(track.file)?.bytes;
+      final index = track.index;
+      if (index == null || index.offsets.isEmpty) continue;
+      store.played(track.file, index.offsets[index.at(from)]);
+    }
+  }
 
   /// Sets a slow link's timings and connections by what the link does, and
   /// is told what this proxy's requests see of it (RipperLinkTuner). The
@@ -581,8 +608,20 @@ class BtrRangeProxy {
     );
     final resume = startAt != null && startAt > Duration.zero ? startAt : null;
     if (resume != null && !isAudio) _resumeKey = Completer<Duration?>();
+    // Its head kept from a time before (a quality that played, the file
+    // opened again): no round trip for it, and its index is known at once.
+    final kept = store?.head(track.file);
+    if (kept != null) {
+      track
+        ..head = kept.bytes
+        ..total = kept.total;
+    }
     if (!lazy && (prefetchHeads || warmBytes > 0 || resume != null)) {
-      _prefetchHead(track, warmBytes: warmBytes, startAt: resume);
+      if (kept != null) {
+        _afterHead(track, warmBytes: warmBytes, startAt: resume);
+      } else {
+        _prefetchHead(track, warmBytes: warmBytes, startAt: resume);
+      }
     }
     return 'http://127.0.0.1:$_port$id';
   }
@@ -661,25 +700,30 @@ class BtrRangeProxy {
           (bytes) {
             track.head = bytes;
             onTrace?.call('${track.kind} 开头已取到');
-            void fromHead() {
-              if (warmBytes > 0) _warmWindows(track, warmBytes);
-            }
-
-            if (startAt == null) return fromHead();
-            // Not waited for: the head is there for mpv's first request
-            // while the audio waits for the video's keyframe time.
-            unawaited(
-              _warmAtStart(track, startAt).then(
-                (warmed) {
-                  if (!warmed) fromHead();
-                },
-                onError: (Object _) {},
-              ),
-            );
+            _afterHead(track, warmBytes: warmBytes, startAt: startAt);
           },
           onError: (Object _) => onTrace?.call('${track.kind} 提前取开头失败'),
         )
         .whenComplete(() => _jobs.remove(job));
+  }
+
+  /// With [track]'s head in: the windows mpv will ask for first download.
+  void _afterHead(_Track track, {int warmBytes = 0, Duration? startAt}) {
+    void fromHead() {
+      if (warmBytes > 0) _warmWindows(track, warmBytes);
+    }
+
+    if (startAt == null) return fromHead();
+    // Not waited for: the head is there for mpv's first request while the
+    // audio waits for the video's keyframe time.
+    unawaited(
+      _warmAtStart(track, startAt).then(
+        (warmed) {
+          if (!warmed) fromHead();
+        },
+        onError: (Object _) {},
+      ),
+    );
   }
 
   /// The windows mpv's first request takes after the head (see [_serve]),
@@ -694,6 +738,8 @@ class BtrRangeProxy {
       return;
     }
     var from = at ?? head.length;
+    // Kept from a time before: the request takes it from there.
+    if (store?.has(track.file, from) ?? false) return;
     final last = min(total - 1, from + bytes - 1);
     var first = true;
     var size = 0;
@@ -805,6 +851,12 @@ class BtrRangeProxy {
       '${track.kind} 从 ${startAt.inSeconds} 秒开始：先下载字节 $at 起的窗口'
       '${pieces.isEmpty ? '' : '，和前面 ${pieces.length} 个分片（字节 ${pieces.first.start} 起）'}',
     );
+    // Kept from a time before (the file opened again where it was): the
+    // request takes it from there, and windows follow where that ends.
+    if (store?.has(track.file, at) ?? false) {
+      onTrace?.call('${track.kind} 从 ${startAt.inSeconds} 秒开始：字节 $at 起是存下的');
+      return true;
+    }
     var from = at;
     var size = 0;
     for (final first in const [true, false]) {
@@ -909,6 +961,28 @@ class BtrRangeProxy {
     }
     warm.clear();
     return null;
+  }
+
+  // What a request is given from [store] at a time: mpv takes it as one
+  // window, and the next (kept too, or downloading meanwhile) follows.
+  static const _storedWindowBytes = 1024 * 1024;
+
+  /// [track]'s bytes from [start] that [store] keeps, as a window that has
+  /// all arrived; null if the one at [start] is not there.
+  _Window? _takeStored(_Track track, int start, int end) {
+    final total = track.total;
+    if (total == null) return null;
+    final chunks = store?.take(
+      track.file,
+      total,
+      start,
+      end,
+      most: _storedWindowBytes,
+    );
+    if (chunks == null || chunks.isEmpty) return null;
+    final length = chunks.fold(0, (sum, chunk) => sum + chunk.length);
+    reusedBytes += length;
+    return _Window.stored(RipperPiece(0, start, start + length - 1), chunks);
   }
 
   void close() {
@@ -1056,10 +1130,14 @@ class BtrRangeProxy {
                 fileTotal <= window.end ||
                 fileTotal != track.total ||
                 (total != null && total != fileTotal)) {
+              // A length taken from [store] may be what is wrong: not the
+              // next time.
+              if (fileTotal != track.total) store?.drop(track.file);
               throw RipperError('媒体 Range 校验失败');
             }
             total = fileTotal;
             received += bytes.length;
+            store?.put(track.file, fileTotal, piece.start, bytes);
             return result._take(bytes);
           },
         ),
@@ -1101,8 +1179,12 @@ class BtrRangeProxy {
     );
     final total = result.total;
     if (total == null) throw RipperError('CDN 没有给出文件长度');
+    if (track.total != null && total != track.total) store?.drop(track.file);
     track.total ??= total;
     if (total != track.total) throw RipperError('不同 CDN 返回的文件总长度不一致');
+    if (fromStart && result.bytes != null) {
+      store?.putHead(track.file, total, result.bytes!);
+    }
     return fromStart ? result.bytes : null;
   }
 
@@ -1262,12 +1344,18 @@ class BtrRangeProxy {
             final ahead = track.warm.first.piece.start;
             if (ahead > from && ahead <= last) last = ahead - 1;
           }
+          // And short of bytes kept from a time before.
+          final stored = store?.nextAt(track.file, from);
+          if (stored != null && stored <= last) last = stored - 1;
           return RipperPiece(0, from, last);
         }
 
         final ahead = ListQueue<_Window>();
         if (cursor <= end) {
-          if (_takeWarm(track, cursor, end) case final warm?) {
+          if (_takeStored(track, cursor, end) case final stored?) {
+            onTrace?.call('${track.kind} 用存下的数据，不再下载');
+            ahead.add(stored);
+          } else if (_takeWarm(track, cursor, end) case final warm?) {
             onTrace?.call('${track.kind} 用提前下好的窗口');
             ahead.add(warm);
           } else {
@@ -1299,7 +1387,8 @@ class BtrRangeProxy {
           // For the meter: taken before it had all arrived, mpv waits on
           // the download; arrived already, only its own speed is known.
           final waited = !current.complete;
-          if (meter != null && !waited) {
+          // One kept from before says nothing of the link.
+          if (meter != null && !waited && !current.stored) {
             final took = (current.arrivedAt ?? 0) - current.startedAt;
             if (RipperSpeedMeter.burst(
                   current.piece.length,
@@ -1318,6 +1407,11 @@ class BtrRangeProxy {
           // picture needs while the head is on its way.
           await current.scheduled;
           while (ahead.length < depth && nextAt <= end && !job.signal.aborted) {
+            if (_takeStored(track, nextAt, end) case final stored?) {
+              nextAt = stored.piece.end + 1;
+              ahead.add(stored);
+              continue;
+            }
             if (_takeWarm(track, nextAt, end) case final warm?) {
               nextAt = warm.piece.end + 1;
               before = warm.piece.length;
@@ -1554,8 +1648,21 @@ class _Track {
 class _Window {
   _Window(this.piece);
 
+  /// One whose bytes were kept from a time before ([RipperByteStore]):
+  /// all here, nothing to download.
+  _Window.stored(this.piece, List<Uint8List> chunks)
+    : stored = true,
+      complete = true {
+    _done = Future.value();
+    _kept.addAll(chunks);
+    _markScheduled();
+  }
+
   final RipperPiece piece;
   late final Future<void> _done;
+
+  /// Whether it is from the store, not a download.
+  bool stored = false;
 
   /// Whether its download failed (known once it is over).
   bool failed = false;

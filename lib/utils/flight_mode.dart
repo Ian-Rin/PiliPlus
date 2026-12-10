@@ -3,9 +3,11 @@ import 'package:PiliPlus/models/common/video/base_quality.dart';
 import 'package:PiliPlus/utils/flight_exit.dart';
 import 'package:PiliPlus/utils/flight_log.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:thread_ripper/link_speed.dart';
 import 'package:thread_ripper/link_tuner.dart';
+import 'package:thread_ripper/scene.dart';
 import 'package:thread_ripper/weak_link.dart';
 
 /// 弱网模式: for an airliner's satellite Wi-Fi (设置 → 播放器设置).
@@ -101,6 +103,54 @@ abstract final class FlightMode {
 
   static void noteRequest(int ms, {required bool answered}) {
     if (Pref.flightAuto) auto.request(ms: ms, answered: answered);
+    if (answered) scene.answered(ms);
+    _watchNet();
+  }
+
+  /// What kind of weak link this is, as evidence (see scene.dart): where
+  /// the mode switched itself on, a link that looks like an airliner's
+  /// starts with as much ahead as one set by hand ([longGaps]).
+  static final scene = RipperScene();
+  static bool _netWatched = false;
+
+  static void _watchNet() {
+    if (_netWatched) return;
+    _netWatched = true;
+    void take(List<ConnectivityResult> results) {
+      scene.net = results.contains(ConnectivityResult.wifi)
+          ? RipperNet.wifi
+          : results.contains(ConnectivityResult.mobile)
+          ? RipperNet.cellular
+          : RipperNet.unknown;
+    }
+
+    try {
+      final connectivity = Connectivity();
+      connectivity.checkConnectivity().then(take, onError: (Object _) {});
+      connectivity.onConnectivityChanged.listen(take, onError: (Object _) {});
+    } catch (_) {}
+  }
+
+  static bool _longSaid = false;
+
+  /// On by itself and taken for a link of long outages.
+  static bool get longGaps {
+    if (!on || setByHand) return false;
+    final long = scene.longGaps(
+      longestOutage: tuner?.longestOutageSeconds ?? 0,
+    );
+    if (long != _longSaid) {
+      _longSaid = long;
+      final seen = scene.evidence(
+        longestOutage: tuner?.longestOutageSeconds ?? 0,
+      );
+      FlightLog.event('scene', {
+        'long': long ? 1 : 0,
+        'score': seen.score,
+        'why': seen.why,
+      });
+    }
+    return long;
   }
 
   static void noteBrokeOff() {
@@ -329,7 +379,7 @@ abstract final class FlightMode {
   /// [autoBufferSeconds] where it switched itself on ([ownQuality]); more
   /// after a longer outage (RipperLinkTuner.bufferSecondsFrom).
   static int get bufferSeconds {
-    final least = setByHand
+    final least = setByHand || longGaps
         ? RipperLinkTuner.leastBufferSeconds
         : autoBufferSeconds;
     return tuner?.bufferSecondsFrom(least) ?? least;
@@ -339,7 +389,7 @@ abstract final class FlightMode {
   /// holds its quality (RipperPace.ahead, PlPlayerController): twenty
   /// minutes where the viewer set the mode, ten where it is on by itself.
   static int get mostBufferSeconds {
-    final most = setByHand
+    final most = setByHand || longGaps
         ? RipperLinkTuner.mostBufferSeconds
         : RipperLinkTuner.leastBufferSeconds;
     final least = bufferSeconds;
@@ -374,5 +424,7 @@ abstract final class FlightMode {
     _pictureKeptUntil = null;
     _handUntil = null;
     _tuner = _newTuner();
+    scene.reset();
+    _longSaid = false;
   }
 }
